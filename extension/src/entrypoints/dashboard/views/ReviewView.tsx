@@ -1,13 +1,14 @@
 // End-of-day review: check out, edit the rows grouped by job, then push to
 // Zoho (Time-logs/Full mode) or Copy + Mark as done (Reminder mode).
 
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 
 import type { PushResult } from '@/background/review-commands'
 import { entryBlocks, minutesFromHHMM, rowsPerTask, splitRows } from '@/core/rules'
 import { addDays, atIst, fmtMinutes, hhmm, isHHMM, istDate, istTime, prettyDate } from '@/core/time'
 import { fileName, SHEET_LABEL, timesheet, type SheetFormat } from '@/core/export'
 import { ticketKey } from '@/core/links'
+import { DEFAULT_SETTINGS } from '@/core/types'
 import { call } from '@/lib/rpc'
 import { DraftRows } from '@/ui/DraftRows'
 import { Timeline } from '@/ui/Timeline'
@@ -16,7 +17,13 @@ import { Icon, type IconName } from '@/ui/Icon'
 import { PasteCall } from '@/ui/PasteCall'
 import { Busy } from '@/ui/Busy'
 import { TimeField } from '@/ui/TimeField'
+import { WeekSheet } from '@/ui/WeekSheet'
+import { AuditTrail } from '@/ui/AuditTrail'
 
+import { markDoneGate } from '@/core/mark-done'
+import { ConfirmButton } from '@/ui/Confirm'
+
+import { ImportHours } from './ImportHours'
 import { Support } from './Support'
 import { Art } from '@/ui/Art'
 
@@ -54,6 +61,8 @@ interface Row {
 	/** The row's real start and end, when its hours are one unbroken stretch. */
 	from?: number
 	to?: number
+	/** The entries behind the row, so a row held back on push keeps exactly those unsent. */
+	uids?: string[]
 }
 
 /** Times stay only while the total still matches them. */
@@ -71,6 +80,9 @@ export function ReviewView({ date }: { date?: string }) {
 	const { data: s } = useLive(() => call('state'))
 	const [rows, setRows] = useState<Row[]>([])
 	const [result, setResult] = useState<PushResult | null>(null)
+	/** "Pushed 3, held back 1: …" — kept apart from `result`, which a reload of the rows clears. */
+	const [pushNote, setPushNote] = useState<string | null>(null)
+	useEffect(() => setPushNote(null), [date])
 	const [bridgeNotice, setBridgeNotice] = useState<string | null>(null)
 	const [timeError, setTimeError] = useState<string | null>(null)
 	const [copied, setCopied] = useState<number | 'all' | null>(null)
@@ -81,7 +93,12 @@ export function ReviewView({ date }: { date?: string }) {
 	const [picked, setPicked] = useState<Set<string> | null>(null)
 	/** How the day is cut into rows: one per job, or one per task (the same task in several hours is one row); and a cap. */
 	const [perEntry, setPerEntry] = useState(false)
-	const [maxHours, setMaxHours] = useState(0)
+	/** null until you pick one: the cap then comes from Settings, as the week push does. */
+	const [maxHours, setMaxHours] = useState<number | null>(null)
+	// The fallback is the shipped default, not 0: an extension whose page was
+	// refreshed but whose worker is still the previous build sends settings with
+	// no rowMaxHours, and reading that as "any length" silently undoes the cap.
+	const cutHours = maxHours ?? s?.settings.rowMaxHours ?? DEFAULT_SETTINGS.rowMaxHours
 
 	const rowsKey = r ? `${r.date}|${r.rows.map((x) => `${x.jobId}:${x.minutes}`).join(',')}|${r.day.timelogStatus}` : ''
 	useEffect(() => {
@@ -97,10 +114,10 @@ export function ReviewView({ date }: { date?: string }) {
 		const chosenEntries = r.entries.filter((e) => picked.has(e.uid))
 		// The cut works from the entries, not from a grouped row: each row has to
 		// carry the work that happened in it, not a copy of the whole day.
-		const built = perEntry ? rowsPerTask(chosenEntries, r.jobs) : splitRows(chosenEntries, r.jobs, maxHours * 60)
-		setRows(built.map((x) => ({ jobId: x.jobId ?? '', hours: hhmm(x.minutes), description: x.description, from: x.from, to: x.to })))
+		const built = perEntry ? rowsPerTask(chosenEntries, r.jobs) : splitRows(chosenEntries, r.jobs, cutHours * 60)
+		setRows(built.map((x) => ({ jobId: x.jobId ?? '', hours: hhmm(x.minutes), description: x.description, from: x.from, to: x.to, uids: x.uids })))
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [pickedKey, rowsKey, perEntry, maxHours])
+	}, [pickedKey, rowsKey, perEntry, cutHours])
 
 	if (!r || !s) return <div className="wp-muted">Loading…</div>
 
@@ -172,7 +189,16 @@ export function ReviewView({ date }: { date?: string }) {
 		await copyText(which === 'all' ? rows.map(line).join('\n') : line(rows[which]))
 		setCopied(which)
 		setTimeout(() => setCopied(null), 1500)
+		// Remembered for the day: "Mark as done" waits for the rows to have left.
+		await call('noteHandoff', r.date, which === 'all' ? 'copy-all' : 'copy-row').catch(() => undefined)
 	}
+	const gate = markDoneGate(r.day.handedOff)
+	const openZoho = () =>
+		run(async () => {
+			await call('openZoho')
+			// Without Zoho the button opens nothing, so it unlocks nothing either.
+			if (r.pushBlocked !== 'nozoho') await call('noteHandoff', r.date, 'open-zoho')
+		})
 
 	const push = () =>
 		run(async () => {
@@ -183,10 +209,12 @@ export function ReviewView({ date }: { date?: string }) {
 			const res = await call(
 				'pushDay',
 				r.date,
-				rows.map((x) => ({ jobId: x.jobId || undefined, minutes: minutesFromHHMM(x.hours) ?? 0, description: x.description, ...(spanFits(x) ? { from: x.from, to: x.to } : {}) })),
+				rows.map((x) => ({ jobId: x.jobId || undefined, minutes: minutesFromHHMM(x.hours) ?? 0, description: x.description, uids: x.uids, ...(spanFits(x) ? { from: x.from, to: x.to } : {}) })),
 				chosen.map((e) => e.uid),
 			)
 			setResult(res)
+			// The page route already says it in its own message, shown below.
+			setPushNote(res.held?.length && res.status === 'pushed' ? (res.message ?? null) : null)
 			if (res.done.length && res.status !== 'pushed') setRows((list) => list.filter((_, i) => !res.done.includes(i)))
 			await reload()
 		})
@@ -253,6 +281,7 @@ export function ReviewView({ date }: { date?: string }) {
 								key: ticketKey(row.description) ?? undefined,
 							}))
 							const text = timesheet(sheet, format, r.date)
+							void call('noteHandoff', r.date, 'export').catch(() => undefined)
 							if (format === 'markdown' || format === 'text') {
 								void copyText(text).then(() => setCopied('all'))
 								return
@@ -330,7 +359,7 @@ export function ReviewView({ date }: { date?: string }) {
 				</span>
 				<span className="wp-row">
 					<span className="wp-muted">No longer than</span>
-					<select className="wp-select wp-sm" style={{ width: 120 }} value={maxHours} disabled={done} onChange={(e) => setMaxHours(Number(e.target.value))} aria-label="Longest row">
+					<select className="wp-select wp-sm" style={{ width: 120 }} value={cutHours} disabled={done} onChange={(e) => setMaxHours(Number(e.target.value))} aria-label="Longest row">
 						<option value={0}>any length</option>
 						<option value={1}>1 hour</option>
 						<option value={2}>2 hours</option>
@@ -389,74 +418,84 @@ export function ReviewView({ date }: { date?: string }) {
 					)}
 				</div>
 				{rows.length ? (
-					<table className="wp-table">
-						<thead>
-							<tr>
-								<th style={{ width: '28%' }}>Job</th>
-								<th style={{ width: 105 }}>Start</th>
-								<th style={{ width: 105 }}>End</th>
-								<th style={{ width: 90 }}>Total</th>
-								<th>Description</th>
-								<th style={{ width: 120 }} />
-							</tr>
-						</thead>
-						<tbody>
-							{rows.map((x, i) => (
-								<tr key={i}>
-									<td>
-										<select className="wp-select" value={x.jobId} disabled={done} onChange={(e) => setRow(i, { jobId: e.target.value })}>
-											<option value="">{r.jobs.length ? 'Pick a job…' : 'No job'}</option>
-											{r.jobs.map((j) => (
-												<option key={j.id} value={j.id}>
-													{j.name}
-												</option>
-											))}
-										</select>
-									</td>
-									<td>
-										<TimeField value={x.from == null ? '' : istTime(x.from)} label={`Start time for ${jobName.get(x.jobId) ?? 'time log'} row ${i + 1}`} disabled={done} width={96} step={1} onChange={(time) => setRowTime(i, 'from', time)} />
-									</td>
-									<td>
-										<TimeField value={x.to == null ? '' : istTime(x.to)} label={`End time for ${jobName.get(x.jobId) ?? 'time log'} row ${i + 1}`} disabled={done} width={96} step={1} onChange={(time) => setRowTime(i, 'to', time)} />
-									</td>
-									<td>
-										<input
-											className="wp-input wp-num"
-											value={x.hours}
-											placeholder="01:30"
-											disabled={done}
-											aria-invalid={minutesFromHHMM(x.hours) == null}
-											onChange={(e) => setRow(i, { hours: e.target.value, from: undefined, to: undefined })}
-										/>
-										{invalidRanges.has(i) ? (
-											<div className="wp-warn-text wp-small">{x.from != null && x.to != null && x.to <= x.from ? 'End must be after start' : 'Overlaps another row'}</div>
-										) : spanFits(x) ? (
-											<div className="wp-muted wp-small" title={s.settings.timelogTimes ? 'Sent to Zoho with this start and end' : 'Sent as hours (Settings → send the real start and end time is off)'}>
-												{fmtMinutes(minutesFromHHMM(x.hours) ?? 0)} from times
-											</div>
-										) : (
-											<div className="wp-muted wp-small">Enter both times to calculate</div>
-										)}
-									</td>
-									<td>
-										<textarea className="wp-textarea" style={{ minHeight: 0 }} rows={Math.max(2, Math.ceil(x.description.length / 58))} value={x.description} disabled={done} onChange={(e) => setRow(i, { description: e.target.value })} />
-									</td>
-									<td>
-										<div className="wp-row">
-											<button className="wp-btn wp-btn-sm" onClick={() => copy(i)}>
-												{copied === i ? 'Copied' : 'Copy'}
-											</button>
-											{!done && (
-												<button className="wp-btn wp-btn-sm wp-btn-ghost wp-btn-danger" aria-label="Remove row" onClick={() => setRows((l) => l.filter((_, j) => j !== i))}>
-													✕
-												</button>
-											)}
-										</div>
-									</td>
+					<div className="wp-scroll-x">
+						<table className="wp-table wp-rows">
+							<thead>
+								<tr>
+									<th>Job</th>
+									<th style={{ width: 134 }}>Start</th>
+									<th style={{ width: 134 }}>End</th>
+									<th style={{ width: 92 }}>Total</th>
+									<th style={{ width: 100 }} />
 								</tr>
-							))}
-						</tbody>
-					</table>
+							</thead>
+							<tbody>
+								{rows.map((x, i) => (
+									<Fragment key={i}>
+									{/* The description has a line of its own under the row: next to four
+									    fixed columns it was squeezed to a few words per line, and the time
+									    boxes had to shrink until a 12-hour clock lost its AM / PM. */}
+									<tr className="wp-tr-joined">
+										<td>
+											{/* A row with no task is the one thing that stops the push, so it
+											    says so here rather than in the error after you click. */}
+											<select className={x.jobId || done ? 'wp-select' : 'wp-select wp-select-needed'} value={x.jobId} disabled={done} onChange={(e) => setRow(i, { jobId: e.target.value })}>
+												<option value="">{r.jobs.length ? 'Pick a job…' : 'No job'}</option>
+												{r.jobs.map((j) => (
+													<option key={j.id} value={j.id}>
+														{j.name}
+													</option>
+												))}
+											</select>
+										</td>
+										<td>
+											<TimeField value={x.from == null ? '' : istTime(x.from)} label={`Start time for ${jobName.get(x.jobId) ?? 'time log'} row ${i + 1}`} disabled={done} width={128} step={1} onChange={(time) => setRowTime(i, 'from', time)} />
+										</td>
+										<td>
+											<TimeField value={x.to == null ? '' : istTime(x.to)} label={`End time for ${jobName.get(x.jobId) ?? 'time log'} row ${i + 1}`} disabled={done} width={128} step={1} onChange={(time) => setRowTime(i, 'to', time)} />
+										</td>
+										<td>
+											<input
+												className="wp-input wp-num"
+												value={x.hours}
+												placeholder="01:30"
+												disabled={done}
+												aria-invalid={minutesFromHHMM(x.hours) == null}
+												onChange={(e) => setRow(i, { hours: e.target.value, from: undefined, to: undefined })}
+											/>
+											{invalidRanges.has(i) ? (
+												<div className="wp-warn-text wp-small">{x.from != null && x.to != null && x.to <= x.from ? 'End must be after start' : 'Overlaps another row'}</div>
+											) : spanFits(x) ? (
+												<div className="wp-muted wp-small" title={s.settings.timelogTimes ? 'Sent to Zoho with this start and end' : 'Sent as hours (Settings → send the real start and end time is off)'}>
+													{fmtMinutes(minutesFromHHMM(x.hours) ?? 0)} from times
+												</div>
+											) : (
+												<div className="wp-muted wp-small">Enter both times to calculate</div>
+											)}
+										</td>
+										<td>
+											<div className="wp-row">
+												<button className="wp-btn wp-btn-sm" onClick={() => copy(i)}>
+													{copied === i ? 'Copied' : 'Copy'}
+												</button>
+												{!done && (
+													<button className="wp-btn wp-btn-sm wp-btn-ghost wp-btn-danger" aria-label="Remove row" onClick={() => setRows((l) => l.filter((_, j) => j !== i))}>
+														✕
+													</button>
+												)}
+											</div>
+										</td>
+									</tr>
+									<tr className="wp-tr-under">
+										<td colSpan={5}>
+											<textarea className="wp-textarea" style={{ minHeight: 0 }} rows={Math.max(2, Math.ceil(x.description.length / 90))} value={x.description} disabled={done} aria-label={`Description for ${jobName.get(x.jobId) ?? 'time log'} row ${i + 1}`} placeholder="Description" onChange={(e) => setRow(i, { description: e.target.value })} />
+										</td>
+									</tr>
+									</Fragment>
+								))}
+							</tbody>
+						</table>
+					</div>
 				) : (
 					<div className="wp-muted">No work entries for this day yet.</div>
 				)}
@@ -490,7 +529,11 @@ export function ReviewView({ date }: { date?: string }) {
 								{/* Falling back to copying is fine; not saying why is not. */}
 								<span className="wp-banner wp-small" style={{ flexBasis: '100%' }}>
 									<span className="wp-grow">
-										{r.pushBlocked === 'mode' ? (
+										{r.pushBlocked === 'nozoho' ? (
+											<>
+												<strong>You use WorkPulse without Zoho.</strong> Copy the rows or export the day for whichever timesheet you fill in.
+											</>
+										) : r.pushBlocked === 'mode' ? (
 											<>
 												<strong>Pushing is switched off.</strong> Settings → <em>What WorkPulse may write to Zoho</em> is on <em>Reminder</em>; it needs{' '}
 												<em>Time logs</em> or <em>Full</em>.
@@ -506,26 +549,56 @@ export function ReviewView({ date }: { date?: string }) {
 											</>
 										)}
 									</span>
-									<a className="wp-btn wp-btn-sm" href={r.pushBlocked === 'mode' ? '#/settings/mode' : '#/connect'}>
-										{r.pushBlocked === 'mode' ? 'Open settings' : 'Set it up'}
-									</a>
+									{r.pushBlocked !== 'nozoho' && (
+										<a className="wp-btn wp-btn-sm" href={r.pushBlocked === 'mode' ? '#/settings/mode' : '#/connect'}>
+											{r.pushBlocked === 'mode' ? 'Open settings' : 'Set it up'}
+										</a>
+									)}
 								</span>
 								<button className="wp-btn" disabled={!rows.length} onClick={() => copy('all')}>
 									{copied === 'all' ? 'Copied all' : 'Copy all rows'}
 								</button>
-								<button className="wp-btn wp-btn-primary" disabled={busy} onClick={() => run(() => call('markDone', r.date))}>
+								{/* Only once the rows have left — copied, exported or Zoho opened —
+								    so a day is never marked logged with nothing sent. */}
+								<button className="wp-btn wp-btn-primary" disabled={busy || !gate.ok} title={gate.why} data-wp="mark-done" onClick={() => run(() => call('markDayDone', r.date))}>
 									Mark as done
 								</button>
-								<button className="wp-btn wp-btn-ghost" onClick={() => run(() => call('openZoho'))}>
+								<button className="wp-btn wp-btn-ghost" onClick={openZoho}>
 									Open Zoho
 								</button>
+								<span className="wp-small wp-muted" style={{ flexBasis: '100%' }} data-wp="mark-done-why">
+									{gate.why}
+									{!gate.ok && (
+										<>
+											{' '}
+											<ConfirmButton
+												label="Mark done anyway"
+												question="Mark this day logged without copying anything?"
+												confirmLabel="Mark done"
+												danger={false}
+												disabled={busy}
+												onConfirm={() => run(() => call('markDayDone', r.date, true))}
+											/>
+										</>
+									)}
+								</span>
 							</>
 						)}
 					</div>
 				)}
 				{timeError && <div className="wp-error">{timeError}</div>}
 				{result && result.status !== 'pushed' && <div className={result.status === 'skipped' ? 'wp-muted' : 'wp-error'}>{result.message}</div>}
+				{pushNote && (
+					<div className="wp-banner wp-small" data-wp="push-held">
+						{pushNote}
+					</div>
+				)}
 			</section>
+
+			{/* Today is one day of five. The rest of the week, and whether it adds
+			    up to full days, belongs where the day was just sent — not on a
+			    page you would have to think to open. */}
+			<WeekSheet canPush={r.canPush} date={r.date} />
 
 			<section className="wp-card wp-stack">
 				<div className="wp-between">
@@ -599,10 +672,7 @@ export function ReviewView({ date }: { date?: string }) {
 												className="wp-btn wp-btn-sm wp-btn-ghost"
 												title={many ? `Deletes all ${b.uids.length} hourly entries` : undefined}
 												onClick={() =>
-													run(async () => {
-														// One at a time: each delete rewrites the same day.
-														for (const u of b.uids) await call('deleteEntry', r.date, u)
-													})
+													run(() => call('deleteEntries', r.date, b.uids))
 												}
 											>
 												{many ? `Delete ${b.uids.length}` : 'Delete'}
@@ -646,6 +716,8 @@ export function ReviewView({ date }: { date?: string }) {
 						Add
 					</button>
 				</div>
+				<ImportHours onDone={reload} />
+				<AuditTrail date={r.date} title="What left WorkPulse for this day" />
 			</section>
 			{error && <div className="wp-error">{error}</div>}
 			{/* The push needs Zoho's own save call. When it is missing, the way to

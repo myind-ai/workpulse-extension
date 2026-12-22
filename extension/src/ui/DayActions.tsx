@@ -17,7 +17,7 @@ export function DayClock({ s }: { s: TodayState }) {
 	if (day.isOff || day.checkedInAt == null) return null
 	const until = day.checkedOutAt ?? now
 	const elapsed = Math.max(0, Math.round((until - day.checkedInAt) / MIN))
-	const target = s.settings.minHours * 60
+	const { target, fullAt } = s.totals
 	const left = target - elapsed
 	return (
 		<div className="wp-row-wrap wp-small">
@@ -29,13 +29,20 @@ export function DayClock({ s }: { s: TodayState }) {
 			<span>
 				<strong className="wp-num">{fmtMinutes(elapsed)}</strong> {day.checkedOutAt != null ? 'on the clock' : 'so far'}
 			</span>
-			{left > 0 ? (
-				<span className="wp-chip wp-chip-warn">
-					{fmtMinutes(left)} {day.checkedOutAt != null ? `short of ${s.settings.minHours}h` : `to ${s.settings.minHours}h`}
-				</span>
+			{!target ? null : left > 0 ? (
+				<>
+					<span className="wp-chip wp-chip-warn">
+						{fmtMinutes(left)} {day.checkedOutAt != null ? `short of ${fmtMinutes(target)}` : `to ${fmtMinutes(target)}`}
+					</span>
+					{day.checkedOutAt == null && fullAt != null && (
+						<span data-wp="leave-at">
+							Leave at <strong className="wp-num">{istTime(fullAt)}</strong> <span className="wp-muted">for a full day</span>
+						</span>
+					)}
+				</>
 			) : (
 				<span className="wp-chip wp-chip-ok">
-					<span className="wp-dot" /> {s.settings.minHours}h complete
+					<span className="wp-dot" /> {fmtMinutes(target)} complete
 				</span>
 			)}
 		</div>
@@ -59,14 +66,17 @@ export function DayActions({ s, compact, onAct }: { s: TodayState; compact?: boo
 	const viaApi = full && s.hasZoho && !s.roleBlocked
 	/** Full mode can punch from here, through the API or through Zoho's own page call. */
 	const punchHere = full
+	const noZoho = !!s.settings.noZoho
 
 	if (day.isOff) {
 		return (
 			<div className="wp-row-wrap">
 				<span className="wp-chip">Day off — no reminders</span>
-				<button className="wp-action wp-small" disabled={busy} onClick={() => act(() => call('refreshAttendance'))}>
-					Check Zoho again
-				</button>
+				{!noZoho && (
+					<button className="wp-action wp-small" disabled={busy} onClick={() => act(() => call('refreshAttendance'))}>
+						Check Zoho again
+					</button>
+				)}
 			</div>
 		)
 	}
@@ -86,11 +96,11 @@ export function DayActions({ s, compact, onAct }: { s: TodayState; compact?: boo
 					</>
 				) : !checkedIn ? (
 					<button className={`wp-btn wp-btn-primary${size}`} disabled={busy} onClick={() => act(() => call('checkIn'))}>
-						{viaApi ? 'Check in now' : 'Check in on Zoho'}
+						{noZoho ? 'Start my day' : viaApi ? 'Check in now' : 'Check in on Zoho'}
 					</button>
 				) : !checkedOut ? (
 					<button className={`wp-btn wp-btn-primary${size}`} disabled={busy} onClick={() => act(() => call('checkOut'))}>
-						{viaApi ? 'Check out now' : 'Check out on Zoho'}
+						{noZoho ? 'End my day' : viaApi ? 'Check out now' : 'Check out on Zoho'}
 					</button>
 				) : (
 					// Zoho allows another punch after a check-out, so the way back in is here.
@@ -113,6 +123,24 @@ export function DayActions({ s, compact, onAct }: { s: TodayState; compact?: boo
 					</button>
 				)}
 			</div>
+
+			{day.promptsPaused ? (
+				<div className="wp-row-wrap wp-small">
+					<span className="wp-chip">Hourly card paused for today</span>
+					<button className="wp-action" disabled={busy} onClick={() => act(() => call('pausePrompts', false))}>
+						Resume
+					</button>
+				</div>
+			) : (
+				checkedIn &&
+				!checkedOut && (
+					<div className="wp-row-wrap wp-small">
+						<button className="wp-action" disabled={busy} onClick={() => act(() => call('pausePrompts', true))}>
+							Pause the hourly card for today
+						</button>
+					</div>
+				)
+			)}
 
 			{/* The point of the whole app: when you know you will forget, make it unmissable. */}
 			<div className="wp-row-wrap wp-small">

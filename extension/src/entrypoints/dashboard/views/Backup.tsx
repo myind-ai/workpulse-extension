@@ -9,6 +9,7 @@ import { newRepoUrl, parseRepo, setupStep, TOKEN_URL, type SetupStep } from '@/c
 import type { Settings } from '@/core/types'
 import { call } from '@/lib/rpc'
 import { ConfirmButton } from '@/ui/Confirm'
+import { Diagnostics } from '@/ui/Diagnostics'
 import { Busy } from '@/ui/Busy'
 import { useAction, useLive } from '@/ui/hooks'
 import { Panel } from '@/ui/Panel'
@@ -673,7 +674,7 @@ export function Support() {
 			</div>
 			<div className="wp-row-wrap">
 				<a className="wp-btn wp-btn-sm wp-btn-primary" href={SPONSOR_URL} target="_blank" rel="noreferrer">
-					Sponsor on GitHub
+					Buy me a coffee
 				</a>
 				<a className="wp-btn wp-btn-sm" href={SOURCE_URL} target="_blank" rel="noreferrer">
 					Source &amp; issues
@@ -682,6 +683,7 @@ export function Support() {
 					Report something
 				</a>
 			</div>
+			<Diagnostics reportUrl={`${SOURCE_URL}/issues/new`} />
 		</section>
 	)
 }

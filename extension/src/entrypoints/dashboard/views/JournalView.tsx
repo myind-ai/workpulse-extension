@@ -7,7 +7,7 @@ import { useMemo, useState } from 'react'
 import { brainLearnings, fromBrain } from '@/core/bridge-learn'
 import { fileName, learningsCsv, learningsMarkdown } from '@/core/export'
 import { enabled } from '@/core/features'
-import { KIND_LABEL, matchLearning, repeats, type LearnKind, type Learning, type TagCount } from '@/core/learn'
+import { KIND_LABEL, matchLearning, repeats, withoutTags, type LearnKind, type Learning, type TagCount } from '@/core/learn'
 import { ticketKey, type TicketRow } from '@/core/links'
 import { addDays, istDate, prettyDate } from '@/core/time'
 import { call } from '@/lib/rpc'
@@ -219,7 +219,7 @@ function BrainNote({ note, tickets, onTag }: { note: Learning; tickets: TicketRo
 					</a>
 				</span>
 			</div>
-			<Markdown text={note.text} />
+			<Markdown text={withoutTags(note.text)} />
 		</div>
 	)
 }

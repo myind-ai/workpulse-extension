@@ -65,7 +65,7 @@ export function standup(input: StandupInput, date: string): Standup {
 		date,
 		yesterday: [...lines.values()].sort((a, b) => b.minutes - a.minutes),
 		today: open.filter((t) => !t.blocked).sort(byPriority).slice(0, 3).map(taskLine),
-		blocked: open.filter((t) => t.blocked).map(taskLine),
+		blocked: open.filter((t) => t.blocked).map((t) => `${taskLine(t)}${t.blockedReason ? ` (${t.blockedReason})` : ''}`),
 		minutes,
 	}
 }

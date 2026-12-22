@@ -5,6 +5,12 @@ Share a YouTube or Instagram link (or another site yt-dlp reads; see the platfor
 transcript, the thumbnail, description and metadata, then notes written from the whole transcript, with the
 takeaways sent to the WorkPulse Brain. Skill: [`skills/youtube-learning/SKILL.md`](skills/youtube-learning/SKILL.md).
 
+## Quick start
+
+1. `/plugin marketplace add myind-ai/workpulse-extension` then `/plugin install youtube-learning@workpulse`
+2. Paste a video link in Claude Code: "learn from https://youtu.be/…"
+3. Read `notes.md` in `~/Documents/youtube-learning/<date>_<title>_<id>/`; the takeaways are in the Brain.
+
 ## Install
 
 ```

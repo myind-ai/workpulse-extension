@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { MENU_MORE, MENU_ROOT, MENU_SEP, addedTogether, ago, keyPattern, keysIn, labelFor, matches, matchesRow, menuAction, menuDo, mergePreview, mergeWorkspaces, pageMenu, sortTickets, suggest, ticketForPage, ticketKey, type MergeInput, type TicketRow, type TicketSort } from './links'
+import { MENU_MORE, MENU_ROOT, MENU_SEP, addedTogether, ago, keyPattern, keysIn, labelFor, matches, matchesRow, menuAction, menuDo, mergePreview, mergeWorkspaces, pageMenu, sortTickets, spaceTicketKey, suggest, ticketForPage, ticketKey, type MergeInput, type TicketRow, type TicketSort } from './links'
 
 describe('ticket keys', () => {
 	it('should find a key anywhere in the text', () => {
@@ -379,5 +379,24 @@ describe('a note that names its own ticket', () => {
 	it('should behave exactly as before when no text is given', () => {
 		const got = ticketForPage('https://stage.acme.com/orders/88', '', list)
 		expect(got?.ticket.id).toBe('t2')
+	})
+})
+
+describe('spaceTicketKey: what ties Claude Code entries to a ticket page', () => {
+	it('takes the key from the name first', () => {
+		expect(spaceTicketKey({ name: 'PAY-123 Refunds', tabs: [{ title: 'OPS-9', url: 'https://acme.atlassian.net/browse/OPS-9' }] })).toBe('PAY-123')
+	})
+	it('falls back to the tracker link, before any page title', () => {
+		const tabs = [
+			{ title: 'See also OPS-4 in the runbook', url: 'https://wiki.acme.io/runbook' },
+			{ title: 'Refunds - Jira', url: 'https://acme.atlassian.net/browse/PAY-2433' },
+		]
+		expect(spaceTicketKey({ name: 'Refunds', tabs })).toBe('PAY-2433')
+		expect(spaceTicketKey({ name: 'Board', tabs: [{ title: 'Board', url: 'https://acme.atlassian.net/jira/software/c/projects/PAY/boards/1?selectedIssue=PAY-77' }] })).toBe('PAY-77')
+	})
+	it('then a page title, and null when nothing names a ticket', () => {
+		expect(spaceTicketKey({ name: 'Refunds', tabs: [{ title: 'PAY-5 Refund bug', url: 'https://linear.app/acme/view/x' }] })).toBe('PAY-5')
+		expect(spaceTicketKey({ name: 'Refunds', tabs: [] })).toBeNull()
+		expect(spaceTicketKey({ name: 'Refunds' })).toBeNull()
 	})
 })

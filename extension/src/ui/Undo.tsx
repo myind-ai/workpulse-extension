@@ -9,11 +9,13 @@ import { useState } from 'react'
 import { call } from '@/lib/rpc'
 import { useAction, useLive } from '@/ui/hooks'
 
-export function Undo({ onUndone }: { onUndone?: () => Promise<unknown> | void }) {
-	const { data, reload } = useLive(() => call('undoable'))
+export function Undo({ onUndone, first }: { onUndone?: () => Promise<unknown> | void; /** What the caller already knows, so the label is there from the first frame. */ first?: { label: string; at: number } }) {
+	const { data: live, reload } = useLive(() => call('undoable'))
+	const data = live ?? first
 	const [said, setSaid] = useState('')
-	const { busy, run } = useAction()
+	const { busy, error, run } = useAction()
 	if (said) return <span className="wp-ok-text wp-small">{said}</span>
+	if (error) return <span className="wp-error wp-small">{error}</span>
 	if (!data) return null
 
 	return (

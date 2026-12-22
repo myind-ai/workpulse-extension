@@ -61,14 +61,76 @@
 
 .wp-side-foot { margin-top: auto; padding: 0 8px; }
 
+/* The phone's bar; it exists at every width and shows at one. */
+.wp-bottom {
+	display: none; position: fixed; inset: auto 0 0 0; z-index: 40; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center;
+	padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); background: var(--wp-surface); border-top: 1px solid var(--wp-border);
+}
+.wp-bottom-item, .wp-bottom-log {
+	display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 44px; border: 0; border-radius: 10px;
+	background: transparent; color: var(--wp-muted); font: inherit; font-size: 12.5px; font-weight: 550; text-decoration: none; cursor: pointer;
+}
+.wp-bottom-item[data-on='true'] { color: var(--wp-accent); font-weight: 650; }
+.wp-bottom-log { background: var(--wp-accent); color: #fff; }
+.wp-bottom .wp-count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--wp-danger); color: #fff; font-size: 10px; text-align: center; }
+.wp-more {
+	display: none; position: fixed; inset: auto 8px calc(66px + env(safe-area-inset-bottom)) 8px; z-index: 41; grid-template-columns: 1fr 1fr; gap: 4px;
+	padding: 10px; background: var(--wp-surface); border: 1px solid var(--wp-border); border-radius: 14px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.18);
+}
+.wp-more .wp-nav { min-height: 44px; }
+
+/* Narrow: the sidebar lies down and becomes a bar across the top. Everything
+   in it has to be allowed to shrink — a flex row whose children keep their
+   desktop widths does not wrap, it overflows, and the whole page scrolls
+   sideways. That was five of seven pages at 390px. */
 @media (max-width: 860px) {
-	.wp-shell { grid-template-columns: 1fr; }
-	.wp-side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 12px; }
+	/* minmax(0, …), never a bare 1fr: `1fr` is `minmax(auto, 1fr)`, so the
+	   column refuses to go narrower than the sidebar's min-content width and
+	   the whole page scrolls instead of the sidebar wrapping. */
+	.wp-shell { grid-template-columns: minmax(0, 1fr); }
+	.wp-side { position: static; height: auto; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 12px; gap: 8px; }
 	.wp-side .wp-brand { padding: 0 10px 0 4px; }
 	.wp-side-foot { margin: 0 0 0 auto; }
-	.wp-side-links { flex-direction: row; gap: 10px; margin: 0; padding: 0; border: 0; }
 	.wp-main { padding: 20px 16px 32px; }
 	.wp-tl-item { grid-template-columns: 1fr; gap: 4px; }
+
+	/* Each tab group is an unclassed wrapper: let it size to its label instead
+	   of holding the sidebar's 232px column width. */
+	.wp-side > div { min-width: 0; flex: 0 1 auto; }
+	/* In a column the nav item spreads to put its count on the right; in a row
+	   that stretch is what makes four tabs wider than the screen. */
+	.wp-side .wp-nav { justify-content: flex-start; gap: 6px; white-space: nowrap; }
+	.wp-search { flex: 1 1 200px; min-width: 0; }
+	.wp-search .wp-input { width: 100%; min-width: 0; }
+	/* The open group's pages: a wrapping row, not an indented column. */
+	.wp-subnav { flex-direction: row; flex-wrap: wrap; gap: 2px 10px; margin: 0; padding: 0; border-left: 0; }
+}
+
+/* Phone: the search box earns a line of its own, and the tabs wrap under it. */
+@media (max-width: 560px) {
+	.wp-side { padding: 10px 12px; }
+	.wp-search { flex: 1 1 100%; order: 1; }
+	.wp-side > div { order: 2; }
+	.wp-side-foot { order: 3; margin: 0; flex: 1 1 100%; }
+	/* Room under the last line for the bar at the bottom. */
+	.wp-main { padding: 16px 12px 92px; }
+	/* The pages move to the bottom, under the thumb; the brand and search stay. */
+	.wp-side > div:not(.wp-search):not(.wp-brand) { display: none; }
+	.wp-bottom { display: grid; }
+	.wp-more { display: grid; }
+	.wp-undo-toast { bottom: 76px; }
+
+	/* Timesheet rows: a card each, not five columns to scroll sideways. */
+	.wp-rows, .wp-rows tbody { display: block; }
+	.wp-rows thead { display: none; }
+	.wp-rows tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+	.wp-rows td { display: block; border: 0; padding: 0; min-width: 0; }
+	.wp-rows .wp-tr-joined { padding: 12px 0 8px; }
+	.wp-rows .wp-tr-joined td:first-child { grid-column: 1 / -1; }
+	.wp-rows .wp-tr-under { padding-bottom: 12px; border-bottom: 1px solid var(--wp-border); }
+	.wp-rows .wp-tr-under td { grid-column: 1 / -1; }
+	.wp-rows td > * { max-width: 100%; }
+	.wp-page-head { flex-direction: column; align-items: stretch; }
 }
 
 /* Brain: entries on the left, tickets and projects on the right; one column when narrow. */

@@ -30,12 +30,32 @@ export interface ReadyInput {
 	tabOpen: boolean
 	/** The API path is connected and allowed, which skips the page reading. */
 	apiReady: boolean
+	/** WorkPulse is allowed to send time logs, so each one needs a job. */
+	writes?: boolean
+	/** You work without Zoho People: there is no tab to read and no jobs to fetch. */
+	noZoho?: boolean
 }
 
 /** A read older than this is history, not evidence that it works now. */
 export const FRESH = 10 * 60_000
 
 export function readiness(i: ReadyInput): { steps: Step[]; ready: boolean; summary: string } {
+	if (i.noZoho) {
+		const shift: Step = {
+			id: 'shift',
+			label: 'Your shift',
+			ok: i.shift.confirmed,
+			detail: i.shift.confirmed ? `${i.shift.start}–${i.shift.end}` : `Using ${i.shift.start}–${i.shift.end}. Change it if that is not your shift.`,
+			fix: 'settings',
+		}
+		const steps: Step[] = [
+			{ id: 'tab', label: 'Zoho People', ok: true, detail: 'Not used — you check in and out from WorkPulse' },
+			{ id: 'read', label: 'Your day', ok: true, detail: 'Kept by WorkPulse from your own check-in and answers' },
+			{ id: 'jobs', label: 'Jobs', ok: true, detail: 'Not needed — the timesheet is copied or exported' },
+			shift,
+		]
+		return { steps, ready: true, summary: shift.ok ? 'Everything is set up.' : 'Working — 1 optional thing left.' }
+	}
 	const fresh = i.read != null && i.now - i.read.at < FRESH
 	const sawPunch = fresh && !!i.read?.firstIn && !['', '-', '--'].includes(i.read.firstIn.trim())
 
@@ -68,7 +88,7 @@ export function readiness(i: ReadyInput): { steps: Step[]; ready: boolean; summa
 			id: 'jobs',
 			label: 'Your Zoho jobs',
 			ok: i.jobs > 0,
-			detail: i.jobs > 0 ? `${i.jobs} to log time against` : 'None yet — needed only when you push a timesheet',
+			detail: i.jobs > 0 ? `${i.jobs} to log time against` : i.writes ? 'None yet — every time log it sends goes against one' : 'None yet — needed only when you push a timesheet',
 			fix: 'refreshJobs',
 		},
 		{
@@ -83,6 +103,7 @@ export function readiness(i: ReadyInput): { steps: Step[]; ready: boolean; summa
 	// Ready means it can see your day. Jobs and shift are improvements, not gates.
 	const ready = steps[0].ok && steps[1].ok
 	const left = steps.filter((s) => !s.ok).length
+	if (ready && i.writes && !i.jobs) return { steps, ready, summary: 'Reading your day, but it cannot send time logs until it has your jobs.' }
 	return {
 		steps,
 		ready,

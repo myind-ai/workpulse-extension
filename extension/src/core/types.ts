@@ -1,7 +1,8 @@
 // Shared data model. Mirrors the desktop app's SQLite tables (src-tauri/src/db.rs)
 // so the phase 3 bridge can sync records by `uid`. Instants are epoch ms.
 
-import type { BridgeEntry, SavedUrl } from './bridge'
+import type { HandedOff } from './mark-done'
+import type { BridgeEntry, SavedUrl, SentAsk } from './bridge'
 import type { LibraryItem } from './library'
 import type { Release } from './update'
 import type { NudgeKind } from './health'
@@ -17,12 +18,25 @@ export interface Settings {
 	shiftEnd: string // "18:30" IST
 	graceMinutes: number
 	minHours: number
+	/**
+	 * Longest single timesheet row, in hours. 0 sends a job's whole day as one
+	 * line. A full day on one job arrives as one eight-hour row, which reads as
+	 * a guess and is the first thing a reviewer queries; cut into two-hour rows
+	 * it carries the four things that actually happened in it. The week push
+	 * has no UI to ask, so the value has to live here.
+	 */
+	rowMaxHours: number
 	promptInterval: number // minutes
 	promptCadence: PromptCadence
 	workDays: number[] // 1 = Monday … 7 = Sunday
 	email: string
 	defaultJobId: string
 	zohoMode: ZohoMode
+	/**
+	 * You do not use Zoho People: check-in and check-out are your own button,
+	 * nothing opens or reads Zoho, and the timesheet is copied or exported.
+	 */
+	noZoho: boolean
 	dataCenter: DataCenter
 	attendanceUrl: string // the Zoho page that reminders open
 	billingStatus: 'billable' | 'non-billable'
@@ -40,6 +54,19 @@ export interface Settings {
 	learnLoop: boolean
 	/** On a ticket, pull request or staging page, say what the Brain has for it. Once per tab per page. */
 	brainOnPages: boolean
+	/** The Friday "five minutes on the week" note. Once a week, a toast, never a card. */
+	weekReview: boolean
+	/** No nudges between these two times. Empty means no quiet hours. */
+	quietFrom: string
+	quietTo: string
+	/** The most extra toasts in a day; 0 means no limit. */
+	nudgeCap: number
+	/** On Today, once: what your first entries will turn into. */
+	firstValueNote: boolean
+	/** On Today, after three or more working days away: what is waiting. Never a notification. */
+	welcomeBack: boolean
+	/** On Today, after a week of real use: one ask for a Web Store review. "Not now" twice is never. */
+	rateAsk: boolean
 	/** Ask GitHub once a day whether a newer WorkPulse is out (zip installs only; the Web Store updates itself). */
 	updateCheck: boolean
 	/** Ring, not just show, when the check-in is overdue — once a day. */
@@ -144,6 +171,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	shiftEnd: '18:30',
 	graceMinutes: 15,
 	minHours: 8,
+	rowMaxHours: 2,
 	promptInterval: 60,
 	// Existing installs have always used this value as their cadence; keep that
 	// behaviour after adding the three explicit choices.
@@ -152,6 +180,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	email: '',
 	defaultJobId: '',
 	zohoMode: 'reminder',
+	noZoho: false,
 	dataCenter: 'in',
 	attendanceUrl: 'https://people.zoho.in/',
 	billingStatus: 'non-billable',
@@ -163,6 +192,13 @@ export const DEFAULT_SETTINGS: Settings = {
 	learnPrompt: true,
 	learnLoop: true,
 	brainOnPages: true,
+	weekReview: true,
+	quietFrom: '',
+	quietTo: '',
+	nudgeCap: 6,
+	firstValueNote: true,
+	welcomeBack: true,
+	rateAsk: true,
 	updateCheck: true,
 	alarmCheckIn: true,
 	alarmCheckOut: true,
@@ -219,6 +255,13 @@ export interface Day {
 	checkedOutAt?: number
 	timelogStatus: TimelogStatus
 	isOff: boolean
+	/**
+	 * "Pause for today": no hourly card for the rest of this day. Check-out and the
+	 * wrap-up still come, and you can still log an hour yourself.
+	 */
+	promptsPaused?: boolean
+	/** The last thing that moved this day's rows out of WorkPulse (copy, push, Zoho opened); gates "Mark as done". */
+	handedOff?: HandedOff
 }
 
 export type EntryKind = 'work' | 'break' | 'skipped'
@@ -244,6 +287,8 @@ export interface Entry {
 	meetingId?: string
 	/** Idempotency key for a work interval imported from Claude Code. */
 	bridgeWorklogId?: string
+	/** The ticket this hour was about, so a task found later can still claim it. */
+	ticket?: string
 }
 
 export type IssueKind = 'absent' | 'missing_checkout' | 'short_hours'
@@ -253,6 +298,10 @@ export interface Issue {
 	kind: IssueKind
 	detail: string
 	firstSeen: number
+	/** You said it is fixed in Zoho; the next scan of Zoho's report confirms or reopens it. */
+	markedAt?: number
+	/** It was marked or confirmed, and Zoho still shows it. */
+	reopenedAt?: number
 	resolvedAt?: number
 }
 
@@ -260,6 +309,8 @@ export interface Job {
 	id: string
 	name: string
 	project: string
+	/** Zoho's own id for `project`, which its timesheet save sends beside the job. */
+	projectId?: string
 }
 
 export type TaskStatus = 'todo' | 'doing' | 'done'
@@ -279,6 +330,10 @@ export interface Task {
 	priority?: Priority
 	/** Waiting on someone else. Says so in the standup instead of under Today. */
 	blocked?: boolean
+	/** Since when, so "waiting nine days" counts from the block, not from the task. */
+	blockedAt?: number
+	/** What or who it waits for, in your words. */
+	blockedReason?: string
 	/** Minutes you thought it would take, for planned against actual. */
 	estimateMinutes?: number
 	/** Small enough for the cleanup block — ten minutes, not a ticket. */
@@ -377,7 +432,22 @@ export interface Runtime {
 	/** When the repeating-mistake nudge last went out. */
 	loopedAt?: number
 	/** Days used, things it did for you, and whether it has asked for support. */
-	use?: { days?: string[]; wins?: number; askedAt?: number; asked?: number; never?: boolean }
+	use?: {
+		days?: string[]
+		wins?: number
+		askedAt?: number
+		asked?: number
+		never?: boolean
+		/** The first-value card was closed. */
+		firstSeen?: boolean
+		/** The day the welcome-back card was closed: one per return. */
+		backClosedOn?: string
+		/** The Web Store review ask: rated, never, or how many "Not now"s and when. */
+		rated?: boolean
+		rateNever?: boolean
+		rateDeclines?: number
+		rateDeclinedAt?: number
+	}
 	/** Eyes, water and posture: when each last spoke, and today's glasses. */
 	health?: {
 		/** When you last came back to the desk: every health clock starts here. */
@@ -419,6 +489,8 @@ export interface Runtime {
 	reminderUrl?: string
 	/** The ceiling on gentle cards: when the last one went out, and how many this hour. */
 	gentle?: { at?: number; hour?: string; count?: number }
+	/** Toasts nobody asked for by name, today. */
+	toasts?: { day: string; count: number }
 	/**
 	 * The team: when we last pushed, when something last changed that is worth
 	 * pushing, and what the last poll found — the shas, so an unchanged file is
@@ -443,10 +515,16 @@ export interface Runtime {
 		importedWorklogs?: string[]
 		/** Imported work logs the person deleted here: the importer skips these, so they stay deleted. */
 		dismissedWorklogs?: string[]
+		/** Push requests from the CLI already acted on, so one never fires twice. */
+		pushedRequests?: string[]
+		/** What came of the last CLI-requested push — the only place it can be reported back. */
+		cliPush?: { at: number; to?: string; status: string; message?: string }
 		/** The saved library, from the tree: meta only, never file text. */
 		library?: LibraryItem[]
 		/** Pages sent with Save to Brain from this browser, newest first (50), with where the CLI is with each. */
 		saved?: SavedUrl[]
+		/** Requests sent to Claude Code from this browser, newest first (50), and whether one was picked up. */
+		asks?: SentAsk[]
 		/** The ack blob sha last read for each saved page, so a file is read once per sha. */
 		ackShas?: Record<string, string>
 		/** The last tree GitHub answered was cut short, so the lists may be incomplete. */

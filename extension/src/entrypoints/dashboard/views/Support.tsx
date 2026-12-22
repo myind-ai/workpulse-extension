@@ -13,7 +13,7 @@ import { useAction, useLive } from '@/ui/hooks'
 // ask can never drift apart.
 export const AUTHOR = 'Shantanu Bombatkar'
 export const AUTHOR_URL = 'https://github.com/shaantanu9'
-export const SPONSOR_URL = 'https://github.com/sponsors/shaantanu9'
+export const SPONSOR_URL = 'https://buymeacoffee.com/myind'
 export const SOURCE_URL = 'https://github.com/myind-ai/workpulse-extension'
 
 export function Support() {
@@ -42,7 +42,7 @@ export function Support() {
 					rel="noreferrer"
 					onClick={() => void call('answerSupport', 'shown')}
 				>
-					Sponsor on GitHub
+					Buy me a coffee
 				</a>
 				<a className="wp-btn wp-btn-sm" href={SOURCE_URL} target="_blank" rel="noreferrer">
 					Star the repository

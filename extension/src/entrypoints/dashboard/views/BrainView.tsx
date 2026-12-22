@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import { BRAIN_FILTER_HELP, brainArg, describeFilters, matchBrain, parseBrainQuery } from '@/core/brain-query'
-import { filter, KIND_LABEL, KINDS, reportMarkdown, shortId, SOURCE_LABEL, SOURCE_TYPES, sourceLink, sourceOf, urlHost, type BridgeEntry, type EditableField, type EntryKind, type Scope, type SourceType } from '@/core/bridge'
+import { filter, KIND_LABEL, type SentAsk, KINDS, reportMarkdown, shortId, SOURCE_LABEL, SOURCE_TYPES, sourceLink, sourceOf, urlHost, type BridgeEntry, type EditableField, type EntryKind, type Scope, type SourceType } from '@/core/bridge'
 import { enabled } from '@/core/features'
 import { fileName } from '@/core/export'
 import { istDate, prettyDate } from '@/core/time'
@@ -113,18 +113,29 @@ export function BrainView({ arg }: { arg?: string }) {
 						{data?.repo ? <code>{data.repo}</code> : 'your backup repository'}.
 					</p>
 				</div>
+				{/* Three controls over "connect a repository first" is the page
+				    arguing with itself: a new arrival presses one and is told no.
+				    Until there is a repository, the only action is making one. */}
 				<div className="wp-row-wrap">
-					<button className="wp-btn wp-btn-sm wp-btn-primary" disabled={sync.busy || !data?.ready} onClick={() => sync.run(async () => void (await call('pollBridge', true), await reload()))}>
-						<Busy busy={sync.busy} doing="Syncing…">
-							Sync now
-						</Busy>
-					</button>
-					<button className="wp-btn wp-btn-sm" disabled={!found.length} onClick={() => report(7)}>
-						Week report .md
-					</button>
-					<button className="wp-btn wp-btn-sm" disabled={!found.length} onClick={() => report(30)}>
-						Month report .md
-					</button>
+					{data?.ready ? (
+						<>
+							<button className="wp-btn wp-btn-sm wp-btn-primary" disabled={sync.busy} onClick={() => sync.run(async () => void (await call('pollBridge', true), await reload()))}>
+								<Busy busy={sync.busy} doing="Syncing…">
+									Sync now
+								</Busy>
+							</button>
+							<button className="wp-btn wp-btn-sm" disabled={!found.length} onClick={() => report(7)}>
+								Week report .md
+							</button>
+							<button className="wp-btn wp-btn-sm" disabled={!found.length} onClick={() => report(30)}>
+								Month report .md
+							</button>
+						</>
+					) : (
+						<a className="wp-btn wp-btn-sm wp-btn-primary" href="#/settings/backup">
+							Set up Backup →
+						</a>
+					)}
 				</div>
 			</header>
 
@@ -139,7 +150,12 @@ export function BrainView({ arg }: { arg?: string }) {
 
 			{data?.ready && !ticket && <Resume limit={6} />}
 
-			{data && !data.ready ? (
+			{/* Entries written here are real before any repository exists — they are
+			    kept in this browser and sent on the first sync. Hiding them behind
+			    "connect a repository first" told people their four saved entries
+			    were nowhere, and left them with nothing to read, edit or delete.
+			    The setup card is for when there is genuinely nothing yet. */}
+			{data && !data.ready && !data.entries.length ? (
 				<div className="wp-card wp-stack-sm">
 					<Art name="empty-journal" size={96} />
 					<strong>Connect a repository first.</strong>
@@ -218,6 +234,7 @@ export function BrainView({ arg }: { arg?: string }) {
 
 					{adding && <AddEntry ticket={ticket} project={project} onDone={() => setAdding(false)} onSaved={reload} />}
 					{asking && <Ask ticket={ticket} project={project} onDone={() => setAsking(false)} />}
+					<SentAsks asks={data?.asks ?? []} ticket={ticket} />
 
 					<div className="wp-brain">
 						<div className="wp-stack-sm">
@@ -591,7 +608,37 @@ function AddEntry({ ticket, project, onDone, onSaved }: { ticket?: string; proje
 	)
 }
 
-function Ask({ ticket, project, onDone }: { ticket?: string; project?: string; onDone: () => void }) {
+/**
+ * What this browser asked Claude Code, and whether a Claude Code machine picked it up (`wp-brain inbox --ack`). Waiting
+ * ones first; the last few answered ones stay, so "did it see my request?" has an answer here.
+ */
+export function SentAsks({ asks, ticket }: { asks: SentAsk[]; ticket?: string }) {
+	const mine = asks.filter((a) => !ticket || a.ticket === ticket)
+	const shown = [...mine.filter((a) => a.state === 'waiting'), ...mine.filter((a) => a.state === 'done').slice(0, 3)]
+	if (!shown.length) return null
+	return (
+		<div className="wp-card-flat wp-stack-sm wp-small" aria-label="Requests to Claude Code">
+			<span className="wp-eyebrow">Requests to Claude Code</span>
+			{shown.map((a) => (
+				<div key={a.id} className="wp-row" style={{ alignItems: 'baseline' }}>
+					<span className={a.state === 'done' ? 'wp-chip wp-chip-accent' : 'wp-chip'}>{a.state === 'done' ? `picked up${a.by ? ` by ${a.by}` : ''}` : 'waiting'}</span>
+					<span className="wp-grow">
+						{a.ticket && !ticket ? <strong>{a.ticket}: </strong> : null}
+						{a.text}
+					</span>
+					<span className="wp-muted">{prettyDate(istDate(a.at))}</span>
+				</div>
+			))}
+			{shown.some((a) => a.state === 'waiting') && (
+				<span className="wp-muted">
+					Claude Code sees a waiting request in its brief at the next session start, or with <code>wp-brain inbox</code>.
+				</span>
+			)}
+		</div>
+	)
+}
+
+export function Ask({ ticket, project, onDone }: { ticket?: string; project?: string; onDone: () => void }) {
 	const [text, setText] = useState(ticket ? `Plan ${ticket} before standup` : '')
 	const [sent, setSent] = useState(false)
 	const { busy, error, run } = useAction()

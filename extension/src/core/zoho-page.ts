@@ -180,8 +180,8 @@ export const readJobs = (reply: unknown): Named[] => collect(reply, /^job_?id$/i
  * each job when asked with isClientDetailsNeeded, so one call with projectId=0
  * gives the whole "Project · Task" list the hourly prompt needs.
  */
-export function readJobList(reply: unknown): { id: string; name: string; project: string }[] {
-	const out: { id: string; name: string; project: string }[] = []
+export function readJobList(reply: unknown): { id: string; name: string; project: string; projectId?: string }[] {
+	const out: { id: string; name: string; project: string; projectId?: string }[] = []
 	const seen = new Set<string>()
 	const queue: unknown[] = [reply]
 	while (queue.length) {
@@ -198,7 +198,11 @@ export function readJobList(reply: unknown): { id: string; name: string; project
 		if (id && name && !seen.has(String(id[1]))) {
 			seen.add(String(id[1]))
 			const project = entries.find(([k, v]) => /^project_?name$/i.test(k) && typeof v === 'string' && v.trim())
-			out.push({ id: String(id[1]), name: (name[1] as string).trim(), project: ((project?.[1] as string) ?? '').trim() })
+			// The timesheet save sends Project alongside JobId, so the id is kept
+			// here as well as the name: a job pushed with another project's id is
+			// the pair Zoho refuses.
+			const projectId = entries.find(([k, v]) => /^project_?id$/i.test(k) && (typeof v === 'string' || typeof v === 'number') && String(v).trim())
+			out.push({ id: String(id[1]), name: (name[1] as string).trim(), project: ((project?.[1] as string) ?? '').trim(), ...(projectId ? { projectId: String(projectId[1]).trim() } : {}) })
 		}
 		for (const [, v] of entries) if (v && typeof v === 'object') queue.push(v)
 	}

@@ -12,6 +12,8 @@ export interface FocusInput {
 	loggedMinutes: number
 	awaiting?: 'in' | 'out'
 	isWorkDay: boolean
+	/** The day's own target (half on a half day). Without it, the usual hours. */
+	targetMinutes?: number
 }
 
 export type FocusKind = 'confirm' | 'checkin' | 'log' | 'wrapup' | 'checkout' | 'resting' | 'off'
@@ -30,7 +32,7 @@ export interface Focus {
 
 export function focus(i: FocusInput): Focus {
 	const { day, settings } = i
-	const target = Math.max(1, settings.minHours * 60)
+	const target = Math.max(1, i.targetMinutes || settings.minHours * 60)
 	const until = day.checkedOutAt ?? i.now
 	const elapsed = day.checkedInAt != null ? Math.max(0, Math.round((until - day.checkedInAt) / 60_000)) : 0
 	const gap = Math.max(0, elapsed - i.loggedMinutes)

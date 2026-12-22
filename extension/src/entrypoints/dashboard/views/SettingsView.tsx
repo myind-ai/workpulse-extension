@@ -16,12 +16,13 @@ import { Panel } from '@/ui/Panel'
 import { TrustCentre } from '@/ui/TrustCentre'
 
 import { Backup, Support } from './Backup'
+import { MoreApps } from './MoreApps'
 import { ClaudeCode, Command } from './ClaudeCode'
 import { Health } from './Health'
 import { Blocks, Prefixes, Recall, Shortcuts, Strays, Zones } from './Zones'
 import { TimeField } from '@/ui/TimeField'
 
-const MODES: { id: ZohoMode; label: string; help: string }[] = [
+export const MODES: { id: ZohoMode; label: string; help: string }[] = [
 	{ id: 'reminder', label: 'Reminder', help: 'Read-only. WorkPulse reminds you and opens Zoho; you click Check in and copy time logs yourself. Start here.' },
 	{ id: 'timelogs', label: 'Time logs', help: 'Pushes your daily time logs to Zoho. Check-in and check-out stay manual. Needs ZOHOPEOPLE.timetracker.CREATE.' },
 	{ id: 'full', label: 'Full', help: 'Also checks you in and out through the API when you click. Only after your manager or IT says API attendance is fine.' },
@@ -156,7 +157,12 @@ export function SettingsView({ find: initialFind }: { find?: string }) {
 				</section>
 			)}
 
-			<Panel title="What WorkPulse may write to Zoho" hint="Reminder only, time logs, or full" keywords="zoho mode permissions write reminder timelogs full">
+			<Panel title="What WorkPulse may write to Zoho" hint="Reminder only, time logs, or full" keywords="zoho mode permissions write reminder timelogs full without no zoho">
+				<label className="wp-row" style={{ gap: 8 }}>
+					<input type="checkbox" checked={!!form.noZoho} onChange={(e) => set('noZoho', e.target.checked)} />
+					<span>I don&rsquo;t use Zoho People — check in and out from WorkPulse, copy or export the timesheet</span>
+				</label>
+				{!form.noZoho && (<>
 				<div className="wp-seg" role="group" aria-label="Zoho mode">
 					{MODES.map((m) => (
 						<button key={m.id} aria-pressed={form.zohoMode === m.id} onClick={() => set('zohoMode', m.id)}>
@@ -165,9 +171,10 @@ export function SettingsView({ find: initialFind }: { find?: string }) {
 					))}
 				</div>
 				<div className="wp-muted">{MODES.find((m) => m.id === form.zohoMode)?.help}</div>
+				</>)}
 			</Panel>
 
-			<Panel title="Schedule, alarms and nudges" hint="Shift times, how often you are asked, what rings" keywords="shift hours start end workdays prompt interval chime sound alarm ring break stand up learned journal schedule">
+			<Panel title="Schedule, alarms and nudges" hint="Shift times, how often you are asked, what rings" keywords="quiet hours do not disturb limit notifications shift hours start end workdays prompt interval chime sound alarm ring break stand up learned journal schedule">
 				<div className="wp-grid-3">
 					<div>
 						<label className="wp-label">Shift start</label>
@@ -209,6 +216,40 @@ export function SettingsView({ find: initialFind }: { find?: string }) {
 							Once this much is written down, the hourly card stops for the day. Working on is your business — add the time whenever you like.
 						</div>
 					</div>
+					<div>
+						<label className="wp-label">Longest timesheet row (hours)</label>
+						<input className="wp-input wp-num" type="number" min={0} max={12} step="1" value={form.rowMaxHours} onChange={(e) => set('rowMaxHours', Number(e.target.value))} />
+						<div className="wp-muted wp-small" style={{ marginTop: 4 }}>
+							A whole day on one job goes to Zoho as a single eight-hour line, which reads as a guess. At 2 it arrives as four rows, each naming what happened in it. 0 sends one row per job. A task longer than this is never cut in half.
+						</div>
+					</div>
+				</div>
+				<div className="wp-grid-3" data-wp="quiet-hours">
+					<div>
+						<label className="wp-label">Quiet from</label>
+						<TimeField label="Quiet hours start" value={form.quietFrom} onChange={(v) => set('quietFrom', v)} />
+					</div>
+					<div>
+						<label className="wp-label">Quiet until</label>
+						<TimeField label="Quiet hours end" value={form.quietTo} onChange={(v) => set('quietTo', v)} />
+					</div>
+					<div>
+						<label className="wp-label">Extra notifications a day</label>
+						<input className="wp-input wp-num" type="number" min={0} max={50} value={form.nudgeCap} onChange={(e) => set('nudgeCap', Number(e.target.value))} />
+					</div>
+				</div>
+				<div className="wp-muted wp-small">
+					{form.quietFrom || form.quietTo ? (
+						<>
+							No nudges between those times.{' '}
+							<button className="wp-action" onClick={() => setForm({ ...form, quietFrom: '', quietTo: '' })}>
+								Turn quiet hours off
+							</button>
+						</>
+					) : (
+						'Set both times to have quiet hours.'
+					)}{' '}
+					Meetings, reminders you set and the check-out alarm always come through. The limit covers learnings, repeats, the weekly note, pending days and regularisation; 0 means no limit.
 				</div>
 				<div className="wp-stack-sm">
 					<label className="wp-row" style={{ gap: 8 }}>
@@ -243,6 +284,30 @@ export function SettingsView({ find: initialFind }: { find?: string }) {
 						<input type="checkbox" checked={form.brainOnPages} onChange={(e) => set('brainOnPages', e.target.checked)} />
 						<span>
 							Show what the Brain has for the page I am on <span className="wp-muted wp-small">— a Jira ticket, a pull request, staging or localhost; once per tab</span>
+						</span>
+					</label>
+					<label className="wp-row" style={{ gap: 8 }}>
+						<input type="checkbox" checked={form.weekReview} onChange={(e) => set('weekReview', e.target.checked)} />
+						<span>
+							Five minutes on the week <span className="wp-muted wp-small">— one toast in the last hour of your last working day</span>
+						</span>
+					</label>
+					<label className="wp-row" style={{ gap: 8 }}>
+						<input type="checkbox" checked={form.welcomeBack} onChange={(e) => set('welcomeBack', e.target.checked)} />
+						<span>
+							Welcome back after days away <span className="wp-muted wp-small">— on Today, after three or more working days; what is waiting, never a notification</span>
+						</span>
+					</label>
+					<label className="wp-row" style={{ gap: 8 }}>
+						<input type="checkbox" checked={form.firstValueNote} onChange={(e) => set('firstValueNote', e.target.checked)} />
+						<span>
+							Say what my first entries turn into <span className="wp-muted wp-small">— on Today, once, in the first week</span>
+						</span>
+					</label>
+					<label className="wp-row" style={{ gap: 8 }}>
+						<input type="checkbox" checked={form.rateAsk} onChange={(e) => set('rateAsk', e.target.checked)} />
+						<span>
+							Ask once for a Web Store review <span className="wp-muted wp-small">— on Today, after a week of real use; "Not now" twice means never</span>
 						</span>
 					</label>
 				</div>
@@ -452,7 +517,7 @@ export function SettingsView({ find: initialFind }: { find?: string }) {
 					<div className="wp-stack-sm">
 						<h3 className="wp-h2">Back up before a reinstall</h3>
 						<div className="wp-muted wp-small">
-							Removing the extension erases everything it knows, even if you install the same version again. Save a copy first, then load it back afterwards.
+							Removing the extension erases everything it knows, even if you install the same version again. Save a copy first, then load it back afterwards. Your GitHub token, AI key and Zoho sign-in are left out of the file; enter them again after.
 						</div>
 						<div className="wp-row-wrap">
 							<button
@@ -512,6 +577,7 @@ export function SettingsView({ find: initialFind }: { find?: string }) {
 			</Panel>
 
 			<Support />
+			<MoreApps />
 		</div>
 	)
 }

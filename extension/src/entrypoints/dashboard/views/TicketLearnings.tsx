@@ -3,7 +3,7 @@
 
 import { useState } from 'react'
 
-import { KIND_LABEL, type LearnKind } from '@/core/learn'
+import { KIND_LABEL, withoutTags, type LearnKind } from '@/core/learn'
 import { istDate } from '@/core/time'
 import { call } from '@/lib/rpc'
 import { useAction, useLive } from '@/ui/hooks'
@@ -47,7 +47,9 @@ export function TicketLearnings({ ticketId }: { ticketId: string }) {
 							</span>
 						))}
 					</span>
-					<Markdown text={l.text} />
+					{/* The chips above already say the tags; repeating them in the
+					    sentence is the raw text leaking through. */}
+					<Markdown text={withoutTags(l.text)} />
 				</div>
 			))}
 

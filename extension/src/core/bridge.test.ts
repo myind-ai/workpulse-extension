@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { appendLine, brainOf, cleanSaveUrl, isSavedUrl, libraryKey, changedFiles, devicesOf, EDITABLE, entriesPath, filter, fold, JIRA_COMMANDS, linkTestCode, linkTestFound, linkTestPhrase, newEntry, parseJsonl, reportMarkdown, secretsIn, setupCommands, SOURCE_LABEL, sourceKey, sourceLink, sourceOf, summarise, tokenUrl } from './bridge'
+import { appendLine, brainOf, cleanSaveUrl, isSavedUrl, libraryKey, changedFiles, devicesOf, EDITABLE, entriesPath, filter, fold, JIRA_COMMANDS, linkTestCode, linkTestFound, linkTestPhrase, newEntry, parseJsonl, reportMarkdown, secretsIn, setupCommands, SOURCE_LABEL, sourceKey, sourceLink, sourceOf, summarise, tokenUrl, parsePushRequest, PUSH_SCHEMA, PUSH_TTL} from './bridge'
 
 const AT = Date.UTC(2026, 9, 25, 10, 0)
 const e = (o: Record<string, unknown>) => JSON.stringify({ id: 'x', at: AT, kind: 'note', title: 't', ...o })
@@ -306,5 +306,26 @@ describe('saving a page to the inbox', () => {
 		expect(isSavedUrl({ ...base, type: 'save-url', url: 'https://a.io/' })).toBe(true)
 		expect(isSavedUrl(base)).toBe(false)
 		expect(isSavedUrl({ ...base, type: 'save-url' })).toBe(false)
+	})
+})
+
+describe('a push the CLI asked for', () => {
+	const now = Date.parse('2026-11-23T10:00:00+05:30')
+	const line = (o: Record<string, unknown>) => JSON.stringify({ schema: PUSH_SCHEMA, id: 'r1', at: now - 60_000, device: 'cli-a', ...o })
+
+	it('should read a fresh request, with and without a day', () => {
+		expect(parsePushRequest(line({}), now)).toEqual({ id: 'r1', at: now - 60_000, device: 'cli-a' })
+		expect(parsePushRequest(line({ to: '2026-11-20' }), now)).toMatchObject({ to: '2026-11-20' })
+	})
+
+	it('should refuse anything that is not a fresh, well-formed request', () => {
+		expect(parsePushRequest(line({ schema: 'workpulse.worklog/1' }), now)).toBeNull()
+		expect(parsePushRequest(line({ id: '' }), now)).toBeNull()
+		expect(parsePushRequest(line({ device: '' }), now)).toBeNull()
+		expect(parsePushRequest(line({ to: 'last friday' }), now)).toBeNull()
+		expect(parsePushRequest('{ half a line', now)).toBeNull()
+		// A push is a write to someone else's system: old intentions do not fire.
+		expect(parsePushRequest(line({ at: now - PUSH_TTL - 1 }), now)).toBeNull()
+		expect(parsePushRequest(line({ at: now + 10 * 60_000 }), now)).toBeNull()
 	})
 })

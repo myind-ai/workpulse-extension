@@ -25,10 +25,14 @@ computer and this Chrome profile only:
 | Your Zoho email and data centre | To address those requests to the right person |
 | Page notes: the page's address and title, and a screenshot of the visible tab taken when you make the note | So the note shows what you were looking at |
 | Screen clips you record for a note (only when you press Record) | The same, as a short video |
+| A list of what left WorkPulse (copied, exported, sent, shared, disconnected), with the time and the amount, never what you wrote | So you can check it later; the last 1,000 lines. Not part of the GitHub backup |
 | Your GitHub token and AI key, if you enter them | To reach the services you chose; never exported or written into a backup |
 
 It is never uploaded to us. Clearing the extension's data, or removing the extension, deletes all of it.
 **Settings → Advanced → Save a backup** writes it to a file you control.
+
+A CSV you import from Toggl Track or Clockify is read in the page and goes nowhere else. A problem report is shown to
+you first and only copied to your clipboard; WorkPulse never sends one.
 
 ## Your GitHub repository (optional, off until you set it up)
 

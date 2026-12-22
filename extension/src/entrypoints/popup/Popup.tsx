@@ -17,6 +17,7 @@ import { Capture } from '@/ui/Capture'
 import { Icon, type IconName } from '@/ui/Icon'
 
 import { DayBar, DayStrip } from '@/ui/DayBar'
+import { UndoToast } from '@/ui/UndoToast'
 import { Palette } from '@/ui/Palette'
 import { isPaletteKey } from '@/ui/palette-open'
 
@@ -38,7 +39,7 @@ const FOCUS_ICON: Record<string, IconName> = { confirm: 'check', checkin: 'clock
  */
 const NAV: { tab: Tab; icon: IconName; label: string }[] = [
 	{ tab: 'home', icon: 'grid', label: 'Today — the day so far' },
-	{ tab: 'work', icon: 'bookmark', label: 'Work — open tabs, tickets, tasks and learnings' },
+	{ tab: 'work', icon: 'layers', label: 'Work — open tabs, tickets, tasks and learnings' },
 	{ tab: 'review', icon: 'list', label: "Timesheet — today's entries and anything owing" },
 	{ tab: 'settings', icon: 'cog', label: 'Settings' },
 ]
@@ -271,6 +272,7 @@ export function Popup() {
 		loggedMinutes: s.loggedMinutes,
 		awaiting: s.awaiting,
 		isWorkDay: isWorkDay(s.today, s.settings.workDays),
+		targetMinutes: s.totals.target,
 	})
 	const primary = f.kind === 'confirm' ? { method: 'confirmAttendance', args: [s.awaiting] } : ACTION[f.kind]
 	const timer = s.timer
@@ -280,6 +282,7 @@ export function Popup() {
 	return (
 		<div className="wp-root wp-pop" style={{ padding: 14, width: 340 }}>
 			{palette && <Palette onClose={() => setPalette(false)} page={here} />}
+			<UndoToast />
 			<div className="wp-stack-sm">
 				<div className="wp-between">
 					<Brand />
@@ -353,7 +356,7 @@ export function Popup() {
 								<TimesheetPanel onOpen={open} />
 								{/* Days that will cost you belong beside the timesheet, not
 								    behind an icon of their own. */}
-								{!!(s.issues.length + s.pendingDays.length) && <IssuesPanel s={s} onOpen={() => void call('openDashboard', 'issues').then(() => window.close())} />}
+								{!!(s.issues.length + s.pendingDays.length) && <IssuesPanel s={s} onOpen={() => void call('openDashboard', s.issues.length ? 'issues' : 'review').then(() => window.close())} />}
 							</>
 						)}
 						{tab === 'settings' && <SettingsPanel s={s} onOpen={open} />}
@@ -375,12 +378,15 @@ export function Popup() {
 						<span className="wp-muted wp-small" style={{ textAlign: 'right' }}>
 							{s.day.checkedInAt != null ? `in at ${istTime(s.day.checkedInAt)}` : 'not checked in'}
 							{s.day.checkedOutAt != null && <div>out at {istTime(s.day.checkedOutAt)}</div>}
+							{s.day.checkedOutAt == null && s.totals.fullAt != null && (
+								<div data-wp="leave-at">{s.totals.fullAt > now ? `leave at ${istTime(s.totals.fullAt)}` : `full day since ${istTime(s.totals.fullAt)}`}</div>
+							)}
 						</span>
 					</div>
 
 					{/* The same bar as the dashboard and the card: logging an hour
 					    moves something you recognise wherever you are looking. */}
-					<DayBar logged={s.loggedMinutes} target={s.settings.minHours * 60} elapsed={f.elapsed} />
+					<DayBar logged={s.loggedMinutes} target={s.totals.target} elapsed={f.elapsed} />
 					<Run />
 
 					{primary ? (
@@ -496,9 +502,11 @@ export function Popup() {
 						</div>
 
 						<div className="wp-row-wrap">
-							<button className="wp-action wp-row" disabled={busy} onClick={() => run(() => call('openZoho'))}>
-								<Icon name="external" /> Open Zoho
-							</button>
+							{!s.settings.noZoho && (
+								<button className="wp-action wp-row" disabled={busy} onClick={() => run(() => call('openZoho'))}>
+									<Icon name="external" /> Open Zoho
+								</button>
+							)}
 							{s.roleBlocked && (
 								<button className="wp-action" disabled={busy} title="Read your Zoho tab and make today agree with it" onClick={() => run(() => call('matchZoho'))}>
 									Match Zoho
@@ -507,7 +515,7 @@ export function Popup() {
 						</div>
 
 						<div className="wp-between wp-muted">
-							<span>{MODE_LABEL[s.settings.zohoMode]} mode</span>
+							<span>{s.settings.noZoho ? 'Without Zoho' : `${MODE_LABEL[s.settings.zohoMode]} mode`}</span>
 							<button className="wp-action" onClick={() => go('settings')}>
 								Settings
 							</button>

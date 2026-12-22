@@ -123,3 +123,48 @@ export function reviewText(r: WeekReview): string {
 	}
 	return out.join('\n').trim()
 }
+
+// ── the week as a timesheet ─────────────────────────────────────────────────
+//
+// A day pushed to Zoho is not the same as a day that is finished. Five days
+// logged at six hours each is a week that will come back as a query, and the
+// only moment it is cheap to fix is now, while you still remember the two
+// hours that are missing. So the push is followed by the arithmetic nobody
+// does by hand: each day against what a full day is here, and which ones are
+// still short.
+
+export interface DayFill {
+	date: string
+	/** Minutes written down as work that day. */
+	loggedMinutes: number
+	/** What a full day is here — 0 on a day off, half of it on a half day. */
+	targetMinutes: number
+	off: boolean
+}
+
+export interface WeekFill<T extends DayFill> {
+	days: (T & { shortMinutes: number })[]
+	/** The working days still under the target, in order. */
+	short: (T & { shortMinutes: number })[]
+	logged: number
+	target: number
+}
+
+/** Each day against its own target, and what is left to fill. */
+export function weekFill<T extends DayFill>(days: T[]): WeekFill<T> {
+	const out = days.map((d) => ({ ...d, shortMinutes: d.off ? 0 : Math.max(0, d.targetMinutes - d.loggedMinutes) }))
+	return {
+		days: out,
+		short: out.filter((d) => d.shortMinutes > 0),
+		logged: out.reduce((n, d) => n + d.loggedMinutes, 0),
+		target: out.reduce((n, d) => n + d.targetMinutes, 0),
+	}
+}
+
+/** The one line that says whether the week is done. */
+export function fillLine<T extends DayFill>(w: WeekFill<T>): string {
+	const head = `${fmtMinutes(w.logged)} logged of ${fmtMinutes(w.target)}`
+	if (!w.target) return head
+	if (!w.short.length) return `${head} — every day is full`
+	return `${head} — ${w.short.length} day${w.short.length === 1 ? '' : 's'} short by ${fmtMinutes(w.short.reduce((n, d) => n + d.shortMinutes, 0))}`
+}

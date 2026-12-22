@@ -5,9 +5,9 @@
 import { clientFormValues, consoleUrl, dcFromHost, isClientId, isPeopleUrl, peopleUrl } from '@/core/setup'
 import { DEFAULT_SETTINGS, scopesFor } from '@/core/types'
 
-import { SettingsCommands } from './settings-commands'
+import { LedgerCommands } from './ledger-commands'
 
-export class SetupCommands extends SettingsCommands {
+export class SetupCommands extends LedgerCommands {
 	async setupInfo() {
 		const [s, auth, flags] = await Promise.all([this.store.settings(), this.store.auth(), this.store.setupFlags()])
 		const redirectUrl = this.zoho.redirectUri()

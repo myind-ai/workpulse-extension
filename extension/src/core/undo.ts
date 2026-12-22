@@ -11,7 +11,14 @@
 // unless one of them was already there, in which case removing it loses
 // something you had. A snapshot of the record before the change has no edges.
 
-export type UndoKind = 'ticket' | 'tickets' | 'learning' | 'pageNote' | 'entry'
+export type UndoKind = 'ticket' | 'tickets' | 'learning' | 'pageNote' | 'entries' | 'task' | 'block' | 'meeting'
+
+/** Rows added, rows taken away, and what each day's timesheet said before. */
+export interface EntriesBefore {
+	added: { date: string; uid: string; synced: boolean }[]
+	removed: Entry[]
+	status: Record<string, TimelogStatus>
+}
 
 export interface Undoable<T = unknown> {
 	kind: UndoKind
@@ -25,6 +32,7 @@ export interface Undoable<T = unknown> {
 }
 
 import { ticketKey } from './links'
+import type { Entry, TimelogStatus } from './types'
 
 /** Nothing older than this is worth offering to put back. */
 export const UNDO_WINDOW = 10 * 60_000

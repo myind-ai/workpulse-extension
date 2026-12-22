@@ -41,6 +41,8 @@ export interface ReviewRow {
 	/** When the row's entries are one unbroken stretch that fills its time: from and to (epoch ms), for Zoho's fromTime/toTime. */
 	from?: number
 	to?: number
+	/** The entries the row was built from, so a row held back keeps exactly those unsent. */
+	uids?: string[]
 }
 
 /**
@@ -139,6 +141,7 @@ export function groupEntries(entries: Entry[], jobs: Job[]): ReviewRow[] {
 		hours: round2(g.minutes / 60),
 		description: g.texts.join('; '),
 		...spanOf(g.list),
+		uids: g.list.map((e) => e.uid),
 	}))
 }
 
@@ -193,6 +196,7 @@ export function splitRows(entries: Entry[], jobs: Job[], maxMinutes: number): Re
 				hours: round2(row.minutes / 60),
 				description: row.texts.filter(Boolean).join('; '),
 				...spanOf(row.list),
+				uids: row.list.map((e) => e.uid),
 			})
 			row = null
 		}
@@ -242,7 +246,7 @@ export function rowsPerTask(entries: Entry[], jobs: Job[]): ReviewRow[] {
 			description: text,
 		})
 	}
-	return [...rows].map(([key, row]) => ({ ...row, ...spanOf(lists.get(key)!) }))
+	return [...rows].map(([key, row]) => ({ ...row, ...spanOf(lists.get(key)!), uids: lists.get(key)!.map((e) => e.uid) }))
 }
 
 export interface EntryBlock {

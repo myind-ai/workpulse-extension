@@ -3,7 +3,9 @@
 
 import { useEffect, useMemo, useState } from 'react'
 
-import { addedTogether, ago, labelFor, matchesRow, SORT_LABEL, sortTickets, ticketKey, type TicketRow, type TicketSort } from '@/core/links'
+import { addedTogether, ago, labelFor, matchesRow, SORT_LABEL, sortTickets, spaceTicketKey, ticketKey, type TicketRow, type TicketSort } from '@/core/links'
+import { filter as filterEntries } from '@/core/bridge'
+import { enabled } from '@/core/features'
 import { call } from '@/lib/rpc'
 import type { Workspace } from '@/lib/store'
 import { useAction, useLive } from '@/ui/hooks'
@@ -12,6 +14,7 @@ import { Menu, type MenuItem } from '@/ui/Menu'
 import { Undo } from '@/ui/Undo'
 
 import { TicketBrain } from './TicketBrain'
+import { TicketWork } from './TicketWork'
 import { TicketLearnings } from './TicketLearnings'
 import { TicketPageNotes } from './Notes'
 import { TicketNotes } from './TicketNotes'
@@ -135,6 +138,7 @@ function Title({
 	onRenamed,
 	onCancel,
 	id,
+	meta,
 }: {
 	name: string
 	links: number
@@ -143,6 +147,7 @@ function Title({
 	now: number
 	renaming?: boolean
 	id?: string
+	meta?: boolean
 	onRenamed?: () => Promise<unknown>
 	onCancel?: () => void
 }) {
@@ -177,20 +182,33 @@ function Title({
 			/>
 		)
 	}
-	return <Name name={name} links={links} notes={notes} at={at} now={now} />
+	return <Name name={name} links={links} notes={notes} at={at} now={now} meta={meta} />
 }
 
-function Name({ name, links, notes, at, now }: { name: string; links: number; notes: number; at: number; now: number }) {
+/** "4 links · 1 note · saved today" — beside the name in a list row, under it on the page. */
+export function TicketMeta({ links, notes, at, now }: { links: number; notes: number; at: number; now: number }) {
+	return (
+		<span className="wp-muted">
+			{links} link{links === 1 ? '' : 's'}
+			{!!notes && ` · ${notes} note${notes === 1 ? '' : 's'}`} · saved {ago(at, now)}
+		</span>
+	)
+}
+
+function Name({ name, links, notes, at, now, meta = true }: { name: string; links: number; notes: number; at: number; now: number; meta?: boolean }) {
 	const key = ticketKey(name)
 	const rest = key ? name.replace(key, '').replace(/^[\s·:-]+/, '') || name : name
 	return (
 		<>
 			{key && <span className="wp-chip wp-chip-accent">{key}</span>} <strong>{rest}</strong>
-			<span className="wp-muted">
-				{' '}
-				· {links} link{links === 1 ? '' : 's'}
-				{!!notes && ` · ${notes} note${notes === 1 ? '' : 's'}`} · saved {ago(at, now)}
-			</span>
+			{/* On the page this is a line of its own: at h1 size it wrapped through
+			    the middle of "· 4 / links · saved today". */}
+			{meta && (
+				<>
+					{' · '}
+					<TicketMeta links={links} notes={notes} at={at} now={now} />
+				</>
+			)}
 		</>
 	)
 }
@@ -433,7 +451,7 @@ function TicketPage({ id }: { id: string }) {
 				← All tickets
 			</a>
 			<header className="wp-between">
-				<h1 className="wp-h1" style={{ minWidth: 0, flex: '1 1 auto' }}>
+				<h1 className="wp-h1 wp-ticket-title">
 					<Title
 						id={space.id}
 						name={space.name}
@@ -442,6 +460,7 @@ function TicketPage({ id }: { id: string }) {
 						at={space.at}
 						now={now}
 						renaming={renaming}
+						meta={false}
 						onRenamed={reload}
 						onCancel={() => setRenaming(false)}
 					/>
@@ -458,6 +477,11 @@ function TicketPage({ id }: { id: string }) {
 					archived={space.archivedAt != null}
 				/>
 			</header>
+			{!renaming && (
+				<div className="wp-small">
+					<TicketMeta links={space.tabs.length} notes={space.notes?.length ?? 0} at={space.at} now={now} />
+				</div>
+			)}
 			{space.note && <p className="wp-muted wp-small" style={{ maxWidth: 520, margin: 0 }}>{space.note}</p>}
 
 			<Estimate space={space} onSaved={reload} />
@@ -477,12 +501,23 @@ function TicketPage({ id }: { id: string }) {
 				<TicketLearnings ticketId={space.id} />
 			</section>
 
-			<TicketBrain name={space.name} />
+			<TicketWorkOf space={space} />
+
+			<TicketBrain space={space} />
 
 			{/* What you found on this ticket's pages, with the screenshots. */}
 			<TicketPageNotes ticketId={space.id} />
 		</div>
 	)
+}
+
+/** The ticket's hours and order of events, with what the Brain holds for its key. */
+function TicketWorkOf({ space }: { space: Workspace }) {
+	const key = spaceTicketKey(space)
+	const on = enabled('BRAIN') && enabled('BRIDGE_SYNC') && !!key
+	const { data } = useLive(() => (on ? call('bridge') : Promise.resolve(null)), [on])
+	const brain = useMemo(() => (data?.ready && key ? filterEntries(data.entries, { ticket: key }) : []), [data, key])
+	return <TicketWork id={space.id} brain={brain} />
 }
 
 /**
@@ -568,10 +603,17 @@ function Links({ space, reload }: { space: Workspace; reload: () => Promise<unkn
 			{!space.tabs.length && <span className="wp-muted">No links yet — paste one below, or take the whole window with the button above.</span>}
 			{space.tabs.map((t) => (
 				<div key={t.url} className="wp-between">
-					<span className="wp-grow" style={{ minWidth: 0 }}>
-						<Field space={space} url={t.url} field="note" value={t.note} onSaved={reload} />{' '}
-						<Field space={space} url={t.url} field="title" value={t.title} onSaved={reload} />
-						{t.addedAt && <span className="wp-muted"> · added {ago(t.addedAt, now)}</span>}
+					{/* The label is its own column: inline, a wider label pushed its row's
+					    title further right than the next one's, so four links read as
+					    four ragged lines instead of a list. */}
+					<span className="wp-grow wp-link-row">
+						<span className="wp-link-label">
+							<Field space={space} url={t.url} field="note" value={t.note} onSaved={reload} />
+						</span>
+						<span className="wp-link-name">
+							<Field space={space} url={t.url} field="title" value={t.title} onSaved={reload} />
+							{t.addedAt && <span className="wp-muted"> · added {ago(t.addedAt, now)}</span>}
+						</span>
 					</span>
 					<span className="wp-row">
 						<a className="wp-btn wp-btn-sm wp-btn-ghost" href={t.url} target="_blank" rel="noreferrer" title={t.url}>

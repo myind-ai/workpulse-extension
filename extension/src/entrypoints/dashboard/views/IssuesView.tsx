@@ -4,6 +4,7 @@
 
 import { useState } from 'react'
 
+import { STATE_LABEL } from '@/core/issues'
 import { istTime, prettyDate } from '@/core/time'
 import { call } from '@/lib/rpc'
 import { TimeField } from '@/ui/TimeField'
@@ -72,14 +73,20 @@ function CloseIt({ date, onDone }: { date: string; onDone: () => Promise<unknown
 	)
 }
 
+const STATE_CLS = { open: '', waiting: 'wp-chip-accent', confirmed: 'wp-chip-ok', reopened: 'wp-chip-danger' } as const
+
 export function IssuesView() {
-	const { data: s, reload } = useLive(() => call('state'))
+	const { data: s, reload: reloadState } = useLive(() => call('state'))
+	const { data: list, reload: reloadList } = useLive(() => call('issueList'))
+	const reload = async () => void (await Promise.all([reloadState(), reloadList()]))
 	const [open, setOpen] = useState<string | null>(null)
 	const [reason, setReason] = useState('')
 	const [copied, setCopied] = useState(false)
 	const { busy, error, run } = useAction()
-	if (!s) return <div className="wp-muted">Loading…</div>
+	if (!s || !list) return <div className="wp-muted">Loading…</div>
 
+	/** Zoho's own report is what confirms a fix; without it, your word is what there is. */
+	const confirms = s.hasZoho && !s.roleBlocked
 	const show = (date: string) =>
 		run(async () => {
 			setOpen(open === date ? null : date)
@@ -105,9 +112,10 @@ export function IssuesView() {
 			</div>
 
 			<div className="wp-card wp-stack-sm">
-				{s.issues.length ? (
-					s.issues.map((i) => {
+				{list.length ? (
+					list.map((i) => {
 						const kind = KIND[i.kind]
+						const todo = i.state === 'open' || i.state === 'reopened'
 						return (
 							<div key={i.date} className="wp-stack-sm" style={{ paddingBottom: 8 }}>
 								<div className="wp-between">
@@ -117,8 +125,16 @@ export function IssuesView() {
 										</span>
 										<strong>{prettyDate(i.date)}</strong>
 										<span className="wp-muted wp-small">{i.detail}</span>
+										<span className={`wp-chip ${STATE_CLS[i.state]}`} data-wp="issue-state">
+											{i.state === 'waiting' && !confirms ? 'Marked fixed' : STATE_LABEL[i.state]}
+										</span>
 									</span>
-									<span className="wp-row">
+									{i.state === 'waiting' && (
+										<button className="wp-btn wp-btn-sm wp-btn-ghost" disabled={busy} onClick={() => run(async () => void (await call('unmarkIssue', i.date), await reload()))}>
+											Not fixed yet
+										</button>
+									)}
+									{todo && <span className="wp-row">
 										<button className="wp-btn wp-btn-sm" disabled={busy} onClick={() => show(i.date)}>
 											{open === i.date ? 'Hide' : 'How to fix'}
 										</button>
@@ -127,21 +143,27 @@ export function IssuesView() {
 										<button
 											className="wp-btn wp-btn-sm wp-btn-ghost"
 											disabled={busy}
-											title="Take this off the list — the next scan confirms it against Zoho"
+											title="The next scan checks it against Zoho and says if it is still there"
 											onClick={() => run(async () => void (await call('resolveIssue', i.date), await reload()))}
 										>
 											Fixed in Zoho
 										</button>
-									</span>
+									</span>}
 								</div>
+								{todo && (
+									<div className="wp-small wp-muted" data-wp="issue-due">
+										<span className={i.due.urgent ? 'wp-warn-text' : ''}>{i.due.line}.</span> {i.impact}
+										{i.state === 'reopened' && ' You marked it fixed, and Zoho still shows it: the request may be waiting for approval.'}
+									</div>
+								)}
 
 								{/* A missing check-out is the one WorkPulse can answer itself:
 								    it knows when the machine went quiet. Asking someone to
 								    remember a time it already has is the app wasting what it
 								    was there for. */}
-								{i.kind === 'missing_checkout' && <CloseIt date={i.date} onDone={reload} />}
+								{todo && i.kind === 'missing_checkout' && <CloseIt date={i.date} onDone={reload} />}
 
-								{open === i.date && (
+								{todo && open === i.date && (
 									<div className="wp-card-flat wp-stack-sm wp-small">
 										<div>
 											<strong>1.</strong> {kind.fix} <strong>2.</strong> Paste the reason below. <strong>3.</strong> Press <strong>Fixed in Zoho</strong> here.
@@ -179,7 +201,10 @@ export function IssuesView() {
 				{s.roleBlocked || !s.hasZoho
 					? 'Checked against WorkPulse’s own record of your days, since Zoho’s attendance report needs API access your role does not have. It only knows days you used WorkPulse.'
 					: 'Checked against Zoho’s own attendance report every morning.'}{' '}
-				A day leaves this list when you press <strong>Sorted</strong>, and the next scan confirms it. Days near month end open this page on their own, so nothing
+				{confirms
+					? 'Press Fixed in Zoho and the day waits for the next scan, which confirms it or puts it back.'
+					: 'Press Fixed in Zoho and WorkPulse takes your word for it.'}{' '}
+				Confirmed days stay here for two weeks. Days near month end open this page on their own, so nothing
 				slips past payroll.
 			</div>
 			{error && <div className="wp-error">{error}</div>}

@@ -110,6 +110,18 @@ export interface SavedUrl {
 	by?: string
 }
 
+/** A request this browser sent to Claude Code, and whether a Claude Code machine has picked it up (`wp-brain inbox --ack`). */
+export interface SentAsk {
+	id: string
+	text: string
+	ticket?: string
+	project?: string
+	at: number
+	state: 'waiting' | 'done'
+	/** The Claude Code machine that acknowledged it. */
+	by?: string
+}
+
 const SECRET_QUERY = /^(token|access_token|id_token|refresh_token|key|api_key|apikey|client_secret|secret|auth|code|session|sig|signature|x-amz-signature|password|pwd)$/i
 /** A sign-in reply puts its tokens in the fragment. Any other fragment stays. */
 const SECRET_FRAGMENT = /[#&?/;](access_token|id_token)=/i
@@ -590,6 +602,50 @@ export function ackFiles(tree: { path: string; sha: string }[]): { id: string; p
 
 const WORKLOGS = `${ROOT}/worklogs/`
 
+export const PUSH_SCHEMA = 'workpulse.worklog.push/1'
+
+/**
+ * A submission asked for from the CLI instead of from the Review button.
+ *
+ * It rides the work-log stream because that is already the one thing the
+ * browser fetches from the bridge — a channel of its own would be a second
+ * sync path for one line of JSON. It carries no rows: the browser owns what
+ * gets sent, so a stale request can never push the wrong week.
+ */
+export interface PushRequest {
+	id: string
+	at: number
+	device: string
+	/** Last day of the week to send. The browser reads Monday-to-this. */
+	to?: string
+	/** Everything still waiting, not just that one week. */
+	all?: boolean
+}
+
+/**
+ * How old a request may be and still fire. A push is a write to somebody
+ * else's system: a request found a week later is not an intention any more,
+ * it is a surprise.
+ */
+export const PUSH_TTL = 6 * 60 * 60_000
+
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
+/** One bridge line, if it is a push request this browser should still act on. */
+export function parsePushRequest(line: string, now: number): PushRequest | null {
+	try {
+		const r = JSON.parse(line) as Partial<PushRequest> & { schema?: string }
+		if (r.schema !== PUSH_SCHEMA || typeof r.id !== 'string' || !r.id || typeof r.device !== 'string' || !r.device) return null
+		if (typeof r.at !== 'number' || !Number.isFinite(r.at) || r.at > now + 60_000 || now - r.at > PUSH_TTL) return null
+		if (r.to != null && !DAY_ONLY.test(r.to)) return null
+		if (r.all != null && typeof r.all !== 'boolean') return null
+		return { id: r.id, at: r.at, device: r.device, ...(r.to ? { to: r.to } : {}), ...(r.all ? { all: true } : {}) }
+	} catch {
+		// A half-written line must not stop the rest of the file.
+		return null
+	}
+}
+
 /** Which files under bridge/ moved since last time, by blob sha. */
 export function changedFiles(seen: Record<string, string>, tree: { path: string; sha: string }[]): { fetch: string[]; shas: Record<string, string> } {
 	const shas: Record<string, string> = {}
@@ -601,4 +657,26 @@ export function changedFiles(seen: Record<string, string>, tree: { path: string;
 		if (seen[f.path] !== f.sha) fetch.push(f.path)
 	}
 	return { fetch, shas }
+}
+
+/**
+ * The parts of [from, to) that no interval in `covered` already holds, oldest
+ * first. Claude Code runs several sessions (and sub-agents) at once; each
+ * writes its own intervals, so without this one hour of wall-clock time arrived
+ * as three hours of timesheet.
+ */
+export function uncoveredPieces(from: number, to: number, covered: { from: number; to: number }[]): { from: number; to: number }[] {
+	let pieces = [{ from, to }]
+	for (const c of covered) {
+		if (!(c.to > c.from)) continue
+		pieces = pieces.flatMap((p) => {
+			if (c.to <= p.from || c.from >= p.to) return [p]
+			const out: { from: number; to: number }[] = []
+			if (c.from > p.from) out.push({ from: p.from, to: c.from })
+			if (c.to < p.to) out.push({ from: c.to, to: p.to })
+			return out
+		})
+		if (!pieces.length) break
+	}
+	return pieces
 }

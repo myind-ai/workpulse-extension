@@ -73,14 +73,19 @@ Open source: https://github.com/myind-ai/workpulse-extension
 
 ## Data use declarations
 
-- Personally identifiable information: **No**, not collected or transmitted by us. (Your Zoho email is stored
-  locally so requests can be addressed to you.)
-- Authentication information: **No**, not collected by us. (A GitHub token the user chooses to enter is stored
-  locally and sent only to api.github.com, to the user's own repository.)
-- Health, financial, personal communications, location, web history, user activity, website content: **No**,
-  not collected or transmitted by us.
-- Sold to third parties: **No**. Used for purposes unrelated to the single purpose: **No**. Used to determine
-  creditworthiness: **No**.
+Google counts data as handled when an extension collects, transmits, uses or shares it, **even when it is processed
+or stored locally**, and makes no exception for a server the user chose (Chrome Web Store User Data FAQ). Tick these
+boxes, each backed by code (checked 2026-12-22 against `main`):
+
+- **Personally identifiable information: Yes.** The user's Zoho email, stored locally and sent only to their own Zoho People site to address attendance requests.
+- **Authentication information: Yes.** A GitHub token (sent only to api.github.com) and an optional AI provider key (sent only to that provider), both entered by the user and stored locally.
+- **Location: Yes.** Only in Full mode, when the user presses Check in now: the browser's location is attached to that one Zoho punch, as Zoho's own page does; omitted if the user declines.
+- **Web history: Yes.** The address and title of a page the user saves as a note or to the Brain; with the optional history permission, page titles from one hour are read locally to suggest what the user worked on.
+- **User activity: Yes.** Idle detection (active / away), used on the device so time away is not logged as work.
+- **Website content: Yes.** A screenshot of the visible tab, and screen clips the user records, kept with a page note; backed up to the user's own GitHub repository when backup is on.
+- Health, financial and payment, personal communications: **No**.
+- Sold to third parties: **No**. Used or transferred for purposes unrelated to the single purpose: **No**. Used to determine
+  creditworthiness or for lending: **No**.
 
 ## Privacy policy URL
 ```text

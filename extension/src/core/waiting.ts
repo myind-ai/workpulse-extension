@@ -31,11 +31,13 @@ export interface WaitingItem {
 	/** Minutes you had already put into it before it stopped. */
 	minutes: number
 	since?: string
+	/** What it waits for, in your words. */
+	reason?: string
 }
 
 export interface WaitingInput {
 	today: string
-	tasks: { uid: string; title: string; key?: string; status: string; kind?: string; blocked?: boolean; blockedAt?: number; createdAt: number }[]
+	tasks: { uid: string; title: string; key?: string; status: string; kind?: string; blocked?: boolean; blockedAt?: number; blockedReason?: string; createdAt: number }[]
 	/** Work logged, by date, with the text — for matching a ticket key. */
 	entries: { date: string; text: string; minutes: number }[]
 	/** The working days you were present, most recent first. */
@@ -69,6 +71,7 @@ export function waitingOn(i: WaitingInput): WaitingItem[] {
 				hereDays: i.workedDays.filter((d) => d >= since && d <= i.today).length,
 				minutes: mine.reduce((n, e) => n + e.minutes, 0),
 				since,
+				...(t.blockedReason ? { reason: t.blockedReason } : {}),
 			}
 		})
 		.sort((a, b) => b.days - a.days)

@@ -26,7 +26,7 @@ const PERSONAL = process.env.CLAUDE_PLUGIN_DATA || join(homedir(), '.claude', 'j
 const STATE = join(PERSONAL, 'pending.json')
 const OFFERED = join(PERSONAL, 'offered.json')
 const TEAM_FILE = join('.claude', 'jira-ticket-update.json')
-const NOT_KEYS = new Set(['UTF', 'SHA', 'ISO', 'RFC', 'HTTP', 'TLS', 'SSL', 'CVE', 'ES', 'MP', 'H', 'X', 'GPT', 'ECMA', 'WCAG', 'COVID', 'HEAD', 'V', 'PR', 'WIP'])
+const NOT_KEYS = new Set(['UTF', 'SHA', 'ISO', 'RFC', 'HTTP', 'TLS', 'SSL', 'CVE', 'ES', 'MP', 'H', 'X', 'GPT', 'ECMA', 'WCAG', 'COVID', 'HEAD', 'V', 'PR', 'WIP', 'ITMS', 'AES', 'RSA', 'CWE'])
 export const EVENTS = ['started', 'pr_opened', 'pr_merged', 'deployed_stage', 'done']
 
 const readJson = (p, fallback) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return fallback } }
@@ -133,6 +133,18 @@ export function eventOf(cmd) {
 	return null
 }
 
+// Only the words that describe the change can name its ticket: the commit message (-m / --message), the PR
+// title and body, or the `gh pr merge` arguments. Scanning the whole command matched text the same command
+// wrote elsewhere (a heredoc writing docs that mention Apple's ITMS-91169 nudged a "ticket" that never existed).
+export function keyTextOf(cmd, type) {
+	const quoted = flags => [...cmd.matchAll(new RegExp(`(?:^|\\s)(?:${flags})(?:\\s+|=)(?:"((?:[^"\\\\]|\\\\.)*)"|'([^']*)'|(\\S+))`, 'g'))]
+		.map(m => m[1] ?? m[2] ?? m[3] ?? '')
+	if (type === 'commit') return quoted('-m|--message').join('\n')
+	if (type === 'pr_opened') return quoted('-t|--title|-b|--body|--head|-H').join('\n')
+	if (type === 'pr_merged') return (cmd.match(/gh\s+pr\s+merge\b[^;&|\n]*/) || [''])[0]
+	return ''
+}
+
 function start() {
 	const input = stdin()
 	const cwd = input.cwd || process.cwd()
@@ -166,7 +178,8 @@ function post() {
 	const { prefixes } = configFor(cwd)
 	// symbolic-ref also works on a branch with no commits yet, where rev-parse fails.
 	const branch = git(cwd, 'symbolic-ref --short -q HEAD')
-	const keys = keysIn(cmd, prefixes).length ? keysIn(cmd, prefixes) : keysIn(branch, prefixes)
+	const text = keyTextOf(cmd, type)
+	const keys = keysIn(text, prefixes).length ? keysIn(text, prefixes) : keysIn(branch, prefixes)
 	if (!keys.length) return
 
 	const state = readJson(STATE, {})

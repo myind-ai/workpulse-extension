@@ -63,6 +63,9 @@
 /* ── layout ─────────────────────────────────────────────────────────── */
 .wp-stack { display: flex; flex-direction: column; gap: 12px; }
 .wp-stack-sm { display: flex; flex-direction: column; gap: 6px; }
+/* A settings section the search filtered out stays out, even when its own
+   class sets display (wp-stack-sm, wp-card) — otherwise [hidden] loses. */
+[data-wp-section][hidden] { display: none !important; }
 .wp-row { display: flex; align-items: center; gap: 8px; }
 .wp-row-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .wp-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -151,6 +154,9 @@
 .wp-btn:hover:not(:disabled) { background: var(--wp-surface-2); border-color: var(--wp-faint); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07); }
 .wp-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--wp-accent-soft), 0 0 0 1px var(--wp-accent); }
 .wp-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+/* A filled primary at 55% opacity still reads as the thing to press. A button
+   that cannot be pressed has to stop looking like the call to action. */
+.wp-btn-primary:disabled { background: var(--wp-surface-2); border-color: var(--wp-border); color: var(--wp-muted); box-shadow: none; }
 .wp-btn-primary { background: var(--wp-accent); border-color: var(--wp-accent); color: var(--wp-accent-text); }
 .wp-btn-primary:hover:not(:disabled) { background: var(--wp-accent-hover); border-color: var(--wp-accent-hover); box-shadow: 0 0 0 4px var(--wp-accent-soft); }
 .wp-btn-ghost { background: transparent; border-color: transparent; color: var(--wp-muted); }
@@ -196,6 +202,9 @@
 .wp-table th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--wp-muted); padding: 8px 10px; border-bottom: 1px solid var(--wp-border); }
 .wp-table td { padding: 10px; border-bottom: 1px solid var(--wp-border); vertical-align: top; }
 .wp-table tr:last-child td { border-bottom: 0; }
+/* A row whose description sits on its own line under it (Review → time logs): one border, under the pair. */
+.wp-table tr.wp-tr-joined td { border-bottom: 0; padding-bottom: 4px; }
+.wp-table tr.wp-tr-under td { padding-top: 0; }
 
 /* ── forced overlay ─────────────────────────────────────────────────── */
 .wp-backdrop {
@@ -563,4 +572,164 @@
 .wp-tl-away { background: var(--wp-border); }
 .wp-tl-gap {
 	background: repeating-linear-gradient(45deg, var(--wp-surface-2), var(--wp-surface-2) 4px, var(--wp-border) 4px, var(--wp-border) 8px);
+}
+
+/* ── the year heatmap ─────────────────────────────────────────────────────
+   Cell size is one variable: the months row, the weekday gutter and the grid
+   all derive from it, so the axes cannot drift out of line with the squares. */
+.wp-heat-scroll {
+	--wp-heat: 13px;
+	--wp-heat-gap: 3px;
+	display: flex;
+	gap: 6px;
+	overflow-x: auto;
+	padding-bottom: 4px;
+}
+.wp-heat-side {
+	display: grid;
+	gap: var(--wp-heat-gap);
+	/* Clears the months row so Mon lines up with the first row of squares. */
+	padding-top: calc(var(--wp-heat) + var(--wp-heat-gap));
+	flex: none;
+}
+.wp-heat-wd {
+	height: var(--wp-heat);
+	font-size: 9px;
+	line-height: var(--wp-heat);
+	color: var(--wp-muted);
+	text-align: right;
+}
+.wp-heat-months,
+.wp-heat-grid {
+	display: flex;
+	gap: var(--wp-heat-gap);
+}
+.wp-heat-months {
+	height: var(--wp-heat);
+	margin-bottom: var(--wp-heat-gap);
+}
+.wp-heat-month {
+	width: var(--wp-heat);
+	flex: none;
+	font-size: 9px;
+	line-height: var(--wp-heat);
+	color: var(--wp-muted);
+	white-space: nowrap;
+	overflow: visible;
+}
+.wp-heat-col {
+	display: grid;
+	gap: var(--wp-heat-gap);
+}
+.wp-heat-cell {
+	width: var(--wp-heat);
+	height: var(--wp-heat);
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: var(--wp-border);
+	cursor: pointer;
+}
+.wp-heat-cell:disabled {
+	cursor: default;
+}
+.wp-heat-cell:not(:disabled):hover {
+	border-color: var(--wp-text);
+}
+.wp-heat-cell:focus-visible {
+	outline: 2px solid var(--wp-accent);
+	outline-offset: 1px;
+}
+/* A padding square is not a day: it must not look clickable or empty-but-real. */
+.wp-heat-pad {
+	background: transparent;
+	border-color: transparent;
+	cursor: default;
+}
+.wp-heat-off {
+	background: transparent;
+	border-style: dashed;
+	border-color: var(--wp-border);
+}
+.wp-heat-pushed {
+	border-color: var(--wp-ok);
+}
+.wp-heat-today {
+	box-shadow: 0 0 0 2px var(--wp-bg), 0 0 0 3px var(--wp-accent);
+}
+.wp-heat-legend {
+	gap: 4px;
+}
+.wp-heat-key {
+	width: 10px;
+	height: 10px;
+	border-radius: 2px;
+}
+
+/* A timesheet row with no Zoho task: the one field that refuses the push. */
+.wp-select-needed {
+	border-color: var(--wp-warn);
+	box-shadow: 0 0 0 1px var(--wp-warn) inset;
+}
+
+/* The ticket name sets its own line: its count and date sit under it, so a
+   long name cannot wrap through the middle of "· 4 links · saved today". */
+.wp-ticket-title {
+	min-width: 0;
+	flex: 1 1 auto;
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+/* A link row: label column, then the name. Fixed label width so four links
+   read as a list rather than four ragged lines. */
+.wp-link-row {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	min-width: 0;
+}
+.wp-link-label {
+	flex: none;
+	width: 72px;
+	display: flex;
+}
+.wp-link-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* A table wider than the phone scrolls inside its own card. Without this the
+   whole page scrolls sideways, which is the one thing that makes a layout feel
+   broken rather than merely cramped. */
+.wp-scroll-x {
+	overflow-x: auto;
+	max-width: 100%;
+	-webkit-overflow-scrolling: touch;
+}
+
+/* On a phone a row of controls wraps rather than running off the screen. The
+   query is on the viewport, so a card inside a desktop page is untouched. */
+@media (max-width: 560px) {
+	.wp-row,
+	.wp-between {
+		flex-wrap: wrap;
+	}
+}
+/* Except the toolbar popup: its whole viewport is 340px, so the phone rule above
+   matched it and stacked the tab icons one per line. The popup is laid out for
+   its own width and keeps its rows of buttons on one line, as it did before 1.7.1. Text lines
+   (.wp-between) still wrap. */
+.wp-pop .wp-row {
+	flex-wrap: nowrap;
+}
+
+/* Undo, where you are looking, for a few seconds after a save or a delete. */
+.wp-undo-toast {
+	position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 24px);
+	padding: 8px 10px 8px 14px; background: var(--wp-surface); border: 1px solid var(--wp-border); border-radius: 999px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
 }

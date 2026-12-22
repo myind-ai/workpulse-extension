@@ -113,12 +113,20 @@ export function GraphView({ arg }: { arg?: string }) {
 					The lessons in your <a href="#/brain">Brain</a>, joined by the tickets, projects, tags and sources they share. Choose one to read it, change it, or focus on what is near it.
 				</p>
 			</div>
+			{/* A row of dead buttons above "connect a repository first" is the page
+			    arguing with itself. Until there is one, offer the step that works. */}
 			<div className="wp-row-wrap">
-				<button className="wp-btn wp-btn-sm wp-btn-primary" disabled={sync.busy || !data?.ready} onClick={() => sync.run(async () => void (await call('pollBridge', true), await reload()))}>
-					<Busy busy={sync.busy} doing="Syncing…">
-						Sync now
-					</Busy>
-				</button>
+				{data?.ready ? (
+					<button className="wp-btn wp-btn-sm wp-btn-primary" disabled={sync.busy} onClick={() => sync.run(async () => void (await call('pollBridge', true), await reload()))}>
+						<Busy busy={sync.busy} doing="Syncing…">
+							Sync now
+						</Busy>
+					</button>
+				) : (
+					<a className="wp-btn wp-btn-sm wp-btn-primary" href="#/settings/backup">
+						Set up Backup →
+					</a>
+				)}
 			</div>
 		</header>
 	)

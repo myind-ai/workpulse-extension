@@ -2,7 +2,11 @@
 
 Updated: 2026-10-11
 What it is for: building, loading, testing and understanding the WorkPulse extension (phase 1).
-Related: [the project README](../README.md) · [design and art slots](../DESIGN.md) · [contributing](../CONTRIBUTING.md)
+Related:
+
+- [System design](../docs/superpowers/specs/2026-10-11-workpulse-system-design.md)
+- [Walkthrough with screenshots](../docs/extension-v1-walkthrough.md)
+- [Zoho setup you do by hand](../docs/manual-todo/zoho-client-setup.md)
 
 ## Load it in Chrome
 

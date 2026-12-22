@@ -127,7 +127,7 @@ function Months() {
 					<span className="wp-muted">click a day to open it</span>
 				</span>
 			</div>
-			<Heatmap days={history ?? []} targetMinutes={s.settings.minHours * 60} onPick={(date) => (location.hash = `#/review/${date}`)} />
+			<Heatmap days={history ?? []} targetMinutes={s.settings.minHours * 60} today={s.today} onPick={(date) => (location.hash = `#/review/${date}`)} />
 			{history?.some((d) => d.fromZoho) && <span className="wp-muted wp-small">Lighter days are Zoho's hours, for days with nothing written down here.</span>}
 		</section>
 	)
@@ -330,26 +330,28 @@ function Hours() {
 					{span === 'week' && (
 						<div className="wp-stack-sm">
 							<span className="wp-eyebrow">This week's time logs</span>
-							<table className="wp-table wp-small">
-								<thead>
-									<tr>
-										<th>Day</th>
-										<th>Logged</th>
-										<th>On the clock</th>
-									</tr>
-									</thead>
-									<tbody>
-										{data.days.map((day) => (
-											<tr key={day.date}>
-												<td>
-													<button className="wp-action" onClick={() => (location.hash = `#/review/${day.date}`)}>{prettyDate(day.date)}</button>
-												</td>
-												<td className="wp-num">{day.loggedMinutes ? fmtMinutes(day.loggedMinutes) : '—'}</td>
-												<td className="wp-muted wp-num">{day.clockMinutes ? fmtMinutes(day.clockMinutes) : day.off ? 'Off' : '—'}</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
+							<div className="wp-scroll-x">
+								<table className="wp-table wp-small">
+									<thead>
+										<tr>
+											<th>Day</th>
+											<th>Logged</th>
+											<th>On the clock</th>
+										</tr>
+										</thead>
+										<tbody>
+											{data.days.map((day) => (
+												<tr key={day.date}>
+													<td>
+														<button className="wp-action" onClick={() => (location.hash = `#/review/${day.date}`)}>{prettyDate(day.date)}</button>
+													</td>
+													<td className="wp-num">{day.loggedMinutes ? fmtMinutes(day.loggedMinutes) : '—'}</td>
+													<td className="wp-muted wp-num">{day.clockMinutes ? fmtMinutes(day.clockMinutes) : day.off ? 'Off' : '—'}</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+							</div>
 						</div>
 					)}
 					{!!o.offDaysWorked.length && (

@@ -253,30 +253,32 @@ export function ClaudeCode({ settings, onPatch }: { settings: Settings; onPatch:
 				<summary className="wp-link" style={{ cursor: 'pointer' }}>
 					What is uploaded, and when
 				</summary>
-				<table className="wp-table" style={{ marginTop: 8 }}>
-					<tbody>
-						<tr>
-							<td>Daily, after check-out or by {settings.syncAfter || '19:00'}</td>
-							<td>This extension’s backup: learnings, tickets, notes, time logs → <code>{settings.syncPath || 'workpulse'}/</code></td>
-						</tr>
-						<tr>
-							<td>When you press + Add or Ask Claude Code… on the Brain page</td>
-							<td>
-								One line in this browser’s file → <code>bridge/</code>
-							</td>
-						</tr>
-						<tr>
-							<td>During and after a Claude Code session</td>
-							<td>
-								Mistakes and debugging as they happen; the ticket, what was done and learned at the end → <code>bridge/</code>
-							</td>
-						</tr>
-						<tr>
-							<td>Never</td>
-							<td>Tokens, keys, passwords, customer data, logs, source code — both sides refuse anything token-shaped</td>
-						</tr>
-					</tbody>
-				</table>
+				<div className="wp-scroll-x">
+					<table className="wp-table" style={{ marginTop: 8 }}>
+						<tbody>
+							<tr>
+								<td>Daily, after check-out or by {settings.syncAfter || '19:00'}</td>
+								<td>This extension’s backup: learnings, tickets, notes, time logs → <code>{settings.syncPath || 'workpulse'}/</code></td>
+							</tr>
+							<tr>
+								<td>When you press + Add or Ask Claude Code… on the Brain page</td>
+								<td>
+									One line in this browser’s file → <code>bridge/</code>
+								</td>
+							</tr>
+							<tr>
+								<td>During and after a Claude Code session</td>
+								<td>
+									Mistakes and debugging as they happen; the ticket, what was done and learned at the end → <code>bridge/</code>
+								</td>
+							</tr>
+							<tr>
+								<td>Never</td>
+								<td>Tokens, keys, passwords, customer data, logs, source code — both sides refuse anything token-shaped</td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
 			</details>
 		</Panel>
 	)

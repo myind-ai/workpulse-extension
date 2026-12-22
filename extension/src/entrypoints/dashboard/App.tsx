@@ -4,12 +4,16 @@ import { UpdateBanner } from '@/ui/UpdateBanner'
 import { useEffect, useState } from 'react'
 
 import { API_ENABLED, enabled } from '@/core/features'
+import type { Mode } from '@/core/palette'
+import { ZOHO_ONLY } from '@/core/sections'
 import { call } from '@/lib/rpc'
 import { Brand } from '@/ui/Brand'
 import { Palette } from '@/ui/Palette'
 import { isPaletteKey, onOpenPalette } from '@/ui/palette-open'
 import { useLive } from '@/ui/hooks'
+import { UndoToast } from '@/ui/UndoToast'
 
+import { BottomNav } from './BottomNav'
 import { Footer, SideFoot } from './Footer'
 import { Search } from './Search'
 import { BrainView } from './views/BrainView'
@@ -73,8 +77,10 @@ function readHash(): { view: ViewId; arg?: string } {
 
 export function App() {
 	const [route, setRoute] = useState(readHash)
-	const [palette, setPalette] = useState(false)
+	const [palette, setPalette] = useState<Mode | null>(null)
 	const { data: state } = useLive(() => call('state'))
+	// Out of the menus, not out of reach: Settings and old links still open them.
+	const listed = VIEWS.filter((v) => shown(v.id) && !(state?.settings.noZoho && ZOHO_ONLY.includes(v.id)))
 
 	useEffect(() => {
 		const on = () => setRoute(readHash())
@@ -96,12 +102,12 @@ export function App() {
 			if (!isPaletteKey(e)) return
 			e.preventDefault()
 			e.stopPropagation()
-			setPalette((p) => !p)
+			setPalette((p) => (p ? null : 'go'))
 		}
 		document.addEventListener('keydown', onKey, true)
 		// And the same box from a button, which must keep working when the
 		// keystroke does not.
-		const off = onOpenPalette(() => setPalette(true))
+		const off = onOpenPalette(() => setPalette('go'))
 		return () => {
 			document.removeEventListener('keydown', onKey, true)
 			off()
@@ -110,7 +116,8 @@ export function App() {
 
 	return (
 		<div className="wp-root">
-			{palette && <Palette onClose={() => setPalette(false)} />}
+			{palette && <Palette start={palette} onClose={() => setPalette(null)} />}
+			<UndoToast />
 			<div className="wp-shell">
 				<nav className="wp-side" aria-label="WorkPulse">
 					<Brand />
@@ -128,7 +135,7 @@ export function App() {
 								    the sidebar is four lines until you need more. */}
 								{here && t.group && (
 									<div className="wp-subnav">
-										{VIEWS.filter((v) => v.group === t.group && shown(v.id)).map((v) => (
+										{listed.filter((v) => v.group === t.group).map((v) => (
 											<a key={v.id} className="wp-subnav-item" href={`#/${v.id}`} aria-current={route.view === v.id ? 'page' : undefined} title={v.blurb}>
 												{v.label}
 												{v.id === 'issues' && !!state?.issues.length && <span className="wp-count">{state.issues.length}</span>}
@@ -165,6 +172,7 @@ export function App() {
 					{/* Every page, not just the ones that remembered to ask. */}
 					<Footer />
 				</main>
+				<BottomNav view={route.view} pages={listed} alerts={(state?.issues.length ?? 0) + (state?.pendingDays.length ?? 0)} onLog={() => setPalette('log')} />
 			</div>
 		</div>
 	)

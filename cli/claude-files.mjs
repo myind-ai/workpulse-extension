@@ -197,3 +197,17 @@ export function subagentFiles(mainPath) {
 
 /** The ticket key in a git branch: `fix/pay-2433-x` gives PAY-2433. */
 export const ticketOf = (branch) => (branch || '').match(/\b([a-z]{2,10})-(\d{1,6})\b/i)?.slice(1, 3).join('-').toUpperCase() || undefined
+
+// Words shaped like a ticket key that are standards, encodings or models: "UTF-8", "SHA-256", "ISO-8601", "GPT-4".
+const NOT_TICKETS = new Set(['UTF', 'SHA', 'ISO', 'RFC', 'GPT', 'CVE', 'HTTP', 'TLS', 'SSL', 'AES', 'RSA', 'MD', 'ES', 'IE', 'WIN', 'MP', 'COVID', 'GMT', 'UTC', 'IPV', 'PEP', 'ECMA', 'ASCII', 'LATIN', 'CP', 'BASE', 'FIPS', 'PR', 'TODO', 'STEP', 'PHASE', 'NODE', 'ARM', 'X'])
+
+/**
+ * The ticket a prompt names: an UPPER-CASE key ("look at PAY-123"), never a standard such as UTF-8. Case-sensitive on
+ * purpose: in prose a lower-case "sha-1" or "step-2" is far more often a word than a ticket. The first one wins.
+ */
+export function promptTicket(text) {
+	for (const m of String(text || '').matchAll(/(?<![\w-])([A-Z][A-Z0-9]{1,9})-(\d{1,6})(?![\w-])/g)) {
+		if (!NOT_TICKETS.has(m[1]) && /[A-Z]{2}/.test(m[1])) return `${m[1]}-${m[2]}`
+	}
+	return undefined
+}

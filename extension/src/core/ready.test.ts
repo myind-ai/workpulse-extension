@@ -17,6 +17,13 @@ const input = (patch: Partial<ReadyInput> = {}): ReadyInput => ({
 const step = (i: ReadyInput, id: string) => readiness(i).steps.find((s) => s.id === id)!
 
 describe('whether it is actually working', () => {
+	it('should be ready without Zoho, with nothing to open or read', () => {
+		const r = readiness(input({ noZoho: true, tabOpen: false, read: undefined, jobs: 0 }))
+		expect(r.ready).toBe(true)
+		expect(r.steps.filter((s) => !s.ok).map((s) => s.id)).toEqual([])
+		expect(readiness(input({ noZoho: true, tabOpen: false, read: undefined, jobs: 0, shift: { start: '09:00', end: '18:30', confirmed: false } })).summary).toBe('Working — 1 optional thing left.')
+	})
+
 	it('should be ready when it can see your day', () => {
 		const r = readiness(input())
 		expect(r.ready).toBe(true)
@@ -68,5 +75,14 @@ describe('whether it is actually working', () => {
 		for (const s of readiness(input({ tabOpen: false, read: undefined, jobs: 0, shift: { start: '09:00', end: '18:30', confirmed: false } })).steps) {
 			expect(s.fix, s.id).toBeTruthy()
 		}
+	})
+})
+
+describe('when it may write to Zoho', () => {
+	it('should ask for the jobs, and not when it only reminds', () => {
+		const base = { hasPage: true, mapped: false, now: Date.parse('2026-10-12T10:00:00+05:30'), today: '2026-10-12', read: { at: Date.parse('2026-10-12T09:59:00+05:30'), date: '2026-10-12' }, jobs: 0, shift: { start: '09:30', end: '18:30' } }
+		const say = (writes: boolean) => readiness({ ...base, writes } as unknown as Parameters<typeof readiness>[0])
+		expect(say(true).steps.find((s) => s.id === 'jobs')?.detail).toContain('every time log')
+		expect(say(false).steps.find((s) => s.id === 'jobs')?.detail).toContain('only when you push')
 	})
 })

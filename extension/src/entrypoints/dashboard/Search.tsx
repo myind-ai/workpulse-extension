@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { KIND_LABEL, type Hit } from '@/core/find'
-import { findSections, type Section } from '@/core/sections'
+import { findSections, sectionsFor, type Section } from '@/core/sections'
 import { call } from '@/lib/rpc'
 import { openPalette } from '@/ui/palette-open'
 
@@ -19,9 +19,11 @@ export function Search() {
 	const [query, setQuery] = useState('')
 	const [at, setAt] = useState(0)
 	const box = useRef<HTMLDivElement>(null)
+	const [noZoho, setNoZoho] = useState(false)
+	useEffect(() => void call('getSettings').then((r) => setNoZoho(r.settings.noZoho), () => undefined), [])
 
 	// A static list, in memory, matched on the keystroke. Nothing to wait for.
-	const hits = findSections(query)
+	const hits = findSections(query, sectionsFor(noZoho))
 	const [found, setFound] = useState<Hit[]>([])
 
 	useEffect(() => setAt(0), [query])

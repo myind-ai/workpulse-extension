@@ -8,6 +8,12 @@ once**, then posts it through the Atlassian MCP.
 **Full explainer** (the problem, flow diagrams, setup, settings, troubleshooting, FAQ):
 [`docs/guides/jira-ticket-update-setup.md`](../../docs/guides/jira-ticket-update-setup.md)
 
+## Quick start
+
+1. `/plugin marketplace add myind-ai/workpulse-extension` then `/plugin install jira-ticket-update@workpulse`
+2. `/mcp` → Atlassian → sign in (once).
+3. Work on a ticket branch (`fix/PAY-123-…`) and say "update the ticket": Claude shows the comment and the move, and writes only after your yes.
+
 ## Install (each person: two commands and one sign-in)
 
 ```

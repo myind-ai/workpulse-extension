@@ -14,6 +14,7 @@ import { Resume } from './Resume'
 import { DayShape, Goals } from './Goals'
 import { Standup } from './Standup'
 import { Support } from './Support'
+import { Moments } from './Moments'
 import { DayActions } from '@/ui/DayActions'
 import { useAction, useLive, useNow } from '@/ui/hooks'
 import { Art } from '@/ui/Art'
@@ -103,7 +104,7 @@ export function TodayView() {
 	const { day } = s
 	const jobName = new Map((review?.jobs ?? []).map((j) => [j.id, j.name]))
 	const nextIn = s.nextPromptAt != null ? Math.round((s.nextPromptAt - now) / 60_000) : null
-	const f = focus({ now, day, settings: s.settings, loggedMinutes: s.loggedMinutes, awaiting: s.awaiting, isWorkDay: isWorkDay(s.today, s.settings.workDays) })
+	const f = focus({ now, day, settings: s.settings, loggedMinutes: s.loggedMinutes, awaiting: s.awaiting, isWorkDay: isWorkDay(s.today, s.settings.workDays), targetMinutes: s.totals.target })
 
 	return (
 		<div className="wp-stack" style={{ gap: 20 }}>
@@ -146,6 +147,9 @@ export function TodayView() {
 			{/* Before anything else: does this actually work yet? It takes itself
 			    off the page once it does. */}
 			<Ready />
+
+			{/* At most one: welcome back, the first entry, or the review ask. */}
+			<Moments />
 
 			{/* What to do right now, before anything that explains it. One button:
 			    check in, log the gap, close the day. */}

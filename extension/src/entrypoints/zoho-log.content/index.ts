@@ -1,4 +1,4 @@
-// Saves the day's time logs through Zoho's own timesheet call, on your signed-in
+// Saves the time logs through Zoho's own timesheet call, on your signed-in
 // tab. Injected only by your push in Review — never by a tick — and kept in its
 // own script so neither the attendance reader nor the punch can reach it.
 //
@@ -39,21 +39,25 @@ export default defineContentScript({
 		const headers: Record<string, string> = { Accept: '*/*', 'X-Requested-With': 'XMLHttpRequest' }
 		headers['Content-Type'] = task.contentType ?? 'application/x-www-form-urlencoded; charset=UTF-8'
 
-		const results: { ok: boolean; status: number; body: string }[] = []
-		for (const body of task.bodies) {
-			const params = new URLSearchParams(body)
-			if (token) for (const [k] of [...params]) if (/csr/i.test(k)) params.set(k, token)
-			try {
-				const res = await fetch(task.url, { method: 'POST', credentials: 'include', headers, body: params.toString() })
-				const text = await res.text()
-				// Zoho answers 200 whether it worked or not; the verdict is the code
-				// in the body, so that is what decides — see core/zoho-page.
-				const verdict = savedTimelog(res.status, text)
-				results.push({ ok: verdict.ok, status: res.status, body: (verdict.message ?? text).slice(0, 400) })
-			} catch (e) {
-				results.push({ ok: false, status: 0, body: `could not send it: ${(e as Error).message}` })
+		// A week is several days, and each is reported as it finishes: a day Zoho
+		// took must be marked as logged even if a later one fails.
+		for (const day of task.days) {
+			const results: { ok: boolean; status: number; body: string }[] = []
+			for (const body of day.bodies) {
+				const params = new URLSearchParams(body)
+				if (token) for (const [k] of [...params]) if (/csr/i.test(k)) params.set(k, token)
+				try {
+					const res = await fetch(task.url, { method: 'POST', credentials: 'include', headers, body: params.toString() })
+					const text = await res.text()
+					// Zoho answers 200 whether it worked or not; the verdict is the code
+					// in the body, so that is what decides — see core/zoho-page.
+					const verdict = savedTimelog(res.status, text)
+					results.push({ ok: verdict.ok, status: res.status, body: (verdict.message ?? text).slice(0, 400) })
+				} catch (e) {
+					results.push({ ok: false, status: 0, body: `could not send it: ${(e as Error).message}` })
+				}
 			}
+			await call('reportTimelogs', { date: day.date, results, uids: day.uids })
 		}
-		await call('reportTimelogs', { date: task.date, results, uids: task.uids })
 	},
 })

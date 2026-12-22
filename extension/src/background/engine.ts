@@ -10,8 +10,8 @@ import { promptEvery } from '@/core/reminders'
 import { backupDue } from '@/core/sync'
 import { classify, classifyLocal, hoursFromHHMM, isWorkDay, parseZohoDateTime, scanRange } from '@/core/rules'
 import { ACTIVE_SECS, countInterrupt, decide, IDLE_SKIP_SECS, inMeeting, mayInterrupt, promptOwed, type Action, type Snapshot } from '@/core/schedule'
-import { addDays, atIst, DAY, istDate, istTime, istWeekday, MIN, prettyDate } from '@/core/time'
-import { emptyFlags, type Day, type IssueKind, type Pending, type Runtime } from '@/core/types'
+import { addDays, atIst, DAY, istDate, istTime, istWeekday, fmtMinutes, MIN, prettyDate } from '@/core/time'
+import { emptyFlags, type Day, type IssueKind, type Pending, type Runtime, type Settings } from '@/core/types'
 import { timeOn } from '@/core/zoho-page'
 import { ZohoError } from '@/core/zoho-parse'
 import type { Store } from '@/lib/store'
@@ -20,6 +20,9 @@ import { dueBlock } from '@/core/deepwork'
 import { pollDue, shareDue } from '@/core/team'
 import { reviewDue } from '@/core/week'
 import { dayKind, hoursFor, isOffKind } from '@/core/leave'
+import { dayTotals, targetMinutes, workMinutes } from '@/core/day-totals'
+import { startOfWeek } from '@/core/goals'
+import { isExtra, isNudge, mayToast } from '@/core/quiet'
 import { badgeFor, LOCK_AFTER_DAYS } from '@/core/habit'
 import { badMoment, deferUntil } from '@/core/predict'
 import { checkoutAlarmDue, leftAt, needsClosing } from '@/core/closeout'
@@ -241,7 +244,7 @@ export class Engine {
 			settings: day.offKind === 'half' ? { ...settings, minHours: hoursFor('half', settings.minHours) } : settings,
 			day,
 			slotStart: day.checkedInAt != null ? Math.max(day.checkedInAt, lastEnd ?? 0) : null,
-			loggedMinutes: entries.filter((e) => e.kind === 'work').reduce((n, e) => n + e.minutes, 0),
+			loggedMinutes: workMinutes(entries),
 			idleSecs: await this.env.idleSecs(),
 			flags: rt.flags.date === today ? rt.flags : emptyFlags(today),
 			pending: rt.pending,
@@ -289,6 +292,8 @@ export class Engine {
 			}
 			case 'prompt': {
 				const s = await this.store.settings()
+				// Paused for today: the slot is simply not asked. Nothing is owed for it.
+				if ((await this.store.day(istDate(this.env.now()))).promptsPaused) return
 				// The card is forced and covers the page, which is right at 11am
 				// and wrong while somebody is sharing their screen. Deferring
 				// costs one slot; landing on a presentation costs the install.
@@ -331,7 +336,7 @@ export class Engine {
 				const today = this.today()
 				const days = await this.store.pendingDays(addDays(today, -7), today)
 				if (days.length) {
-					this.env.ui.notify('catchup', `Time logs pending for ${days.length} day${days.length > 1 ? 's' : ''}`, `${days.map(prettyDate).join(', ')}. Zoho may lock days older than 7.`, true)
+					await this.note('catchup', `Time logs pending for ${days.length} day${days.length > 1 ? 's' : ''}`, `${days.map(prettyDate).join(', ')}. Zoho may lock days older than 7.`, true)
 				}
 				return
 			}
@@ -522,7 +527,7 @@ export class Engine {
 		const over = day.checkedOutAt != null || now >= atIst(today, s.shiftEnd)
 		if (!over) return
 		await this.store.updateRuntime((r) => void (r.flags.learnAsked = true))
-		this.env.ui.notify('learn', 'Anything worth remembering from today?', 'One line about what you learned, or what you would not repeat.', false)
+		await this.note('learn', 'Anything worth remembering from today?', 'One line about what you learned, or what you would not repeat.', false)
 		this.env.ui.changed()
 	}
 
@@ -542,7 +547,7 @@ export class Engine {
 		const worst = repeats([...(await this.store.learnings()), ...brain], now)[0]
 		if (!worst) return
 		await this.store.updateRuntime((r) => void (r.loopedAt = now))
-		this.env.ui.notify('loop', `#${worst.tag} has come up ${worst.count} times`, 'Worth a minute before it happens again — your notes are in Learnings.', false)
+		await this.note('loop', `#${worst.tag} has come up ${worst.count} times`, 'Worth a minute before it happens again — your notes are in Learnings.', false)
 		this.env.ui.changed()
 	}
 
@@ -864,6 +869,7 @@ export class Engine {
 	async askWeekReview(now: number): Promise<void> {
 		const s = await this.store.settings()
 		const today = istDate(now)
+		if (!s.weekReview) return
 		const rt = await this.store.runtime()
 		// A quiet toast, not a card: it does not need the screen to itself, and
 		// waiting for an empty one would mean it almost never arrives on the only
@@ -886,8 +892,26 @@ export class Engine {
 		await this.store.updateRuntime((r) => void (r.flags.weekReviewed = today))
 		// Gentle on purpose: a week in review is worth five minutes and is not
 		// worth interrupting the last thing you are trying to finish.
-		await this.note('weekreview', 'Five minutes on the week', 'What it went on, what is waiting, and one line for next week.', false)
+		await this.note('weekreview', 'Five minutes on the week', `${await this.weekNumbers(today, s)} See what it went on, and write one line for next week.`, false)
 		this.env.ui.changed()
+	}
+
+	/** "31h 20m of 40h logged, 2h not in Zoho, 1 day short." — the week as numbers. */
+	private async weekNumbers(today: string, s: Settings): Promise<string> {
+		let [logged, target, unsent, short] = [0, 0, 0, 0]
+		for (let d = startOfWeek(today); d <= today; d = addDays(d, 1)) {
+			const [day, entries] = await Promise.all([this.store.day(d), this.store.entries(d)])
+			const t = dayTotals({ day, entries, settings: s, now: this.env.now() })
+			logged += t.logged
+			target += t.target
+			unsent += t.unsent
+			// Today is not over, so it cannot be short yet.
+			if (d < today && t.logged < t.target) short++
+		}
+		const bits = [`${fmtMinutes(logged)} of ${fmtMinutes(target)} logged`]
+		if (unsent && !s.noZoho) bits.push(`${fmtMinutes(unsent)} not in Zoho`)
+		if (short) bits.push(`${short} day${short === 1 ? '' : 's'} short`)
+		return `${bits.join(', ')}.`
 	}
 
 	async offerBlock(now: number): Promise<void> {
@@ -973,7 +997,20 @@ export class Engine {
 	private async note(id: string, title: string, message: string, sticky: boolean): Promise<void> {
 		const pending = (await this.store.runtime()).pending
 		if (pending && (NOTES_FOR[pending.kind] ?? []).includes(id)) return
+		if (await this.quiet(id)) return
 		this.env.ui.notify(id, title, message, sticky)
+	}
+
+	/** Quiet hours and the daily limit, for the toasts nobody asked for by name. */
+	private async quiet(id: string): Promise<boolean> {
+		if (!isNudge(id)) return false
+		const now = this.env.now()
+		const day = istDate(now)
+		const [s, rt] = await Promise.all([this.store.settings(), this.store.runtime()])
+		const sentToday = rt.toasts?.day === day ? rt.toasts.count : 0
+		if (!mayToast({ id, hhmm: istTime(now), quietFrom: s.quietFrom, quietTo: s.quietTo, sentToday, cap: s.nudgeCap })) return true
+		if (isExtra(id)) await this.store.updateRuntime((r) => void (r.toasts = { day, count: sentToday + 1 }))
+		return false
 	}
 
 	/**
@@ -1073,8 +1110,8 @@ export class Engine {
 			shiftEnd: atIst(today, settings.shiftEnd),
 			intervalMinutes: promptEvery(settings),
 			manual: p.manual,
-			loggedMinutes: entries.filter((e) => e.kind === 'work').reduce((n, e) => n + e.minutes, 0),
-			minHours: settings.minHours,
+			loggedMinutes: workMinutes(entries),
+			minHours: hoursFor(day.offKind === 'half' ? 'half' : 'work', settings.minHours),
 		})
 	}
 
@@ -1119,6 +1156,7 @@ export class Engine {
 
 	/** Zoho's report when it can be read, WorkPulse's own record otherwise. */
 	async scanBest(): Promise<number> {
+		if ((await this.store.settings()).noZoho) return 0
 		const rt = await this.store.runtime()
 		const apiUsable = !rt.roleBlocked && (await this.env.zoho.hasAuth())
 		if (!apiUsable) return this.scanLocal()
@@ -1137,12 +1175,12 @@ export class Engine {
 		const found: { date: string; kind: IssueKind; detail: string }[] = []
 		for (let d = from; d <= to; d = addDays(d, 1)) {
 			const [day, entries] = await Promise.all([this.store.day(d), this.store.entries(d)])
-			const logged = entries.filter((e) => e.kind === 'work').reduce((a, e) => a + e.minutes, 0)
+			const logged = workMinutes(entries)
 			if (day.checkedInAt == null && logged === 0) continue // a day WorkPulse never saw
-			const c = classifyLocal(day, logged, s.minHours, s.workDays, istTime)
+			const c = classifyLocal(day, logged, hoursFor(day.offKind === 'half' ? 'half' : 'work', s.minHours), s.workDays, istTime)
 			if (c) found.push({ date: d, ...c })
 		}
-		await this.store.applyScan(found, from, to, now)
+		await this.store.applyScan(found, from, to, now, 'local')
 		return this.afterScan(today)
 	}
 
@@ -1162,7 +1200,7 @@ export class Engine {
 			return c ? [{ date: d.date, ...c }] : []
 		})
 		await this.keepReport(days, today)
-		await this.store.applyScan(found, from, to, now)
+		await this.store.applyScan(found, from, to, now, 'zoho')
 		return this.afterScan(today)
 	}
 
@@ -1209,7 +1247,7 @@ export class Engine {
 		if (open.length) {
 			const list = open.map((i) => `${prettyDate(i.date).slice(4)} (${ISSUE_LABEL[i.kind]})`).join(', ')
 			const nearMonthEnd = isNearMonthEnd(today)
-			this.env.ui.notify('issues', `${open.length} day${open.length > 1 ? 's' : ''} need regularisation`, list, nearMonthEnd)
+			await this.note('issues', `${open.length} day${open.length > 1 ? 's' : ''} need regularisation`, list, nearMonthEnd)
 			if (nearMonthEnd) await this.env.ui.openDashboard('issues')
 		}
 		this.env.ui.changed()
@@ -1235,8 +1273,8 @@ export class Engine {
 			this.store.entries(today),
 			this.store.pendingDays(addDays(today, -LOCK_AFTER_DAYS), addDays(today, -1)),
 		])
-		const logged = entries.filter((e) => e.kind === 'work').reduce((n, e) => n + e.minutes, 0)
-		const expected = day.checkedInAt == null ? 0 : hoursFor(day.offKind === 'half' ? 'half' : 'work', s.minHours) * 60
+		const logged = workMinutes(entries)
+		const expected = day.checkedInAt == null ? 0 : targetMinutes(day, s)
 		const b = badgeFor({
 			focusLeft: rt.focus ? Math.max(0, Math.round((rt.focus.endsAt - now) / MIN)) : undefined,
 			pending: rt.pending?.kind,

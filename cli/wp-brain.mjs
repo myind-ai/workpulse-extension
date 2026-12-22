@@ -98,8 +98,10 @@
 //                                  tokens at a sentence end, replaces the session's earlier one. Always exits 0, one line of output
 //   wp-brain sync
 //   wp-brain scan-claude [--since 24h] [--gap 20] [--max-session 120] [--job ZOHO_JOB_ID] [--ticket PAY-123]
+//   wp-brain auto-log [--every 15] [--plugin] (Claude Code Stop hook: record Claude's own intervals, silently)
 //   wp-brain worklog "summary" --minutes 30 [--job ZOHO_JOB_ID] [--ticket PAY-123]
 //   wp-brain worklog "summary" --from 2026-10-28T10:00:00+05:30 --to 2026-10-28T10:45:00+05:30 [--job ZOHO_JOB_ID]
+//   wp-brain push-week [--to 2026-11-20] [--all]   ask the browser to send unsent rows to Zoho on its next sync (--all: everything waiting, not just that week)
 //
 // Writing pushes at once unless --no-push. Nothing that looks like a secret is
 // ever written.
@@ -127,7 +129,7 @@ const budgetOf = await import(join(here, 'budget.mjs'))
 const { ackOf, countable, isSavedUrl, ownerOf, queueCountLine, queueRows } = await import(join(here, 'queue.mjs'))
 const brainDb = await import(join(here, 'brain-db.mjs'))
 const { claudeDir, doctor, ensureRepo, extensionSteps, holdsRule, markedRule, memoryOff, memoryOn, nudgeText, onlyRule, placeRule, placeRuleIn, settingsHasHook, setup } = await import(join(here, 'setup.mjs'))
-const { claudeTranscriptFiles, memoryDbPath, projectsRoot, sessionsMdDir, ticketOf } = await import(join(here, 'claude-files.mjs'))
+const { claudeTranscriptFiles, findTranscript, memoryDbPath, projectsRoot, promptTicket, sessionsMdDir, ticketOf } = await import(join(here, 'claude-files.mjs'))
 const { capBrief, inboxItem, recallLine, recallText, section, showText } = await import(join(here, 'caps.mjs'))
 
 const CONFIG = process.env.WP_BRAIN_CONFIG || join(homedir(), '.config', 'workpulse', 'brain.json')
@@ -264,6 +266,20 @@ function commitPaths(cfg, paths, message) {
 		/* the commit stands; at worst `git status` shows these paths until the next reset */
 	}
 	return true
+}
+
+/**
+ * Commits this device's own entries and records that a write left on disk but never committed (the process stopped
+ * between the two). Until then every pull refuses ("You have unstaged changes") and the entry never reaches GitHub.
+ * Only this device writes these paths, so nothing of anyone else's is swept in. Returns how many files it committed.
+ */
+function commitStranded(cfg) {
+	const own = `/${cfg.device}.jsonl`
+	const records = `${ROOT}/records/${cfg.device}/`
+	const listed = git(cfg, 'ls-files', '--modified', '--others', '--exclude-standard', '--', `${ROOT}/entries`, records).split('\n')
+	const paths = [...new Set(listed.filter((p) => p && (p.startsWith(records) || (p.startsWith(`${ROOT}/entries/`) && p.endsWith(own)))))]
+	if (!paths.length) return 0
+	return commitPaths(cfg, paths, `bridge: ${paths.length} file${paths.length === 1 ? '' : 's'} a stopped write left uncommitted`) ? paths.length : 0
 }
 
 function commitAndPush(cfg, paths, message, push = true) {
@@ -593,6 +609,85 @@ function claudeSessions({ since, gapMinutes, maxMinutes }) {
 		finish()
 	}
 	return records.sort((a, b) => a.from - b.from)
+}
+
+/** `--since 8h|2d|1w`, `--gap`, `--max-session`, validated once for both callers. */
+function scanWindow(opt) {
+	const sinceText = String(opt.since ?? '24h')
+	const duration = sinceText.match(/^(\d+(?:\.\d+)?)([hmwd])$/i)
+	if (!duration) die('Use --since like 8h, 2d or 1w.')
+	const unit = duration[2].toLowerCase()
+	const multiplier = unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : unit === 'd' ? DAY : 7 * DAY
+	const gapMinutes = Number(opt.gap ?? 20)
+	const maxMinutes = Number(opt['max-session'] ?? 120)
+	if (!Number.isFinite(gapMinutes) || gapMinutes < 1 || gapMinutes > 120) die('--gap must be between 1 and 120 minutes.')
+	if (!Number.isFinite(maxMinutes) || maxMinutes < 5 || maxMinutes > 120) die('--max-session must be between 5 and 120 minutes.')
+	return { since: Date.now() - Number(duration[1]) * multiplier, gapMinutes, maxMinutes }
+}
+
+/**
+ * Write Claude's activity intervals to the bridge, skipping any already there.
+ * Shared by `scan-claude` (you ask) and `auto-log` (the Stop hook asks), so the
+ * hook can never record something the command would not.
+ */
+/** The parts of [from, to) no interval in `covered` holds (same as the extension's core/bridge.ts). */
+function uncoveredPieces(from, to, covered) {
+	let pieces = [{ from, to }]
+	for (const c of covered) {
+		if (!(c.to > c.from)) continue
+		pieces = pieces.flatMap((p) => {
+			if (c.to <= p.from || c.from >= p.to) return [p]
+			const out = []
+			if (c.from > p.from) out.push({ from: p.from, to: c.from })
+			if (c.to < p.to) out.push({ from: c.to, to: p.to })
+			return out
+		})
+		if (!pieces.length) break
+	}
+	return pieces
+}
+
+function recordClaudeSessions({ since, gapMinutes, maxMinutes, job, ticket, ticketFor, push = true }) {
+	const sessions = claudeSessions({ since, gapMinutes, maxMinutes })
+	if (!sessions.length) return { added: 0, pushed: false, reason: 'none' }
+	const now = Date.now()
+	const cfg = config()
+	pull(cfg)
+	const changes = new Map()
+	let added = 0
+	// Wall-clock time, not session time: several sessions and their sub-agents
+	// run at once, and each used to add its own copy of the same hour (one day
+	// came to 40 hours). Only the part no earlier record covers is written.
+	const coveredIn = (rel, content) => content.split('\n').flatMap((line) => {
+		try {
+			const r = JSON.parse(line)
+			return Number.isFinite(r.from) && Number.isFinite(r.to) ? [{ from: r.from, to: r.to }] : []
+		} catch {
+			return []
+		}
+	})
+	for (const session of [...sessions].sort((a, b) => a.from - b.from)) {
+		const safeProject = session.project.replace(/^[-_]+|[-_]+$/g, '').replace(/[-_]+/g, ' ').slice(-120) || 'Claude Code'
+		const rel = `${ROOT}/worklogs/${new Date(session.from).toISOString().slice(0, 7)}/${cfg.device}.jsonl`
+		let current = changes.get(rel) ?? (existsSync(join(cfg.clone, rel)) ? readFileSync(join(cfg.clone, rel), 'utf8') : '')
+		const key = ticketFor?.(session.file) ?? ticket
+		for (const piece of uncoveredPieces(session.from, session.to, coveredIn(rel, current))) {
+			if (piece.to - piece.from < 60_000) continue
+			const id = `claude:${createHash('sha256').update(`${session.file}:${piece.from}:${piece.to}`).digest('hex').slice(0, 32)}`
+			const record = { schema: 'workpulse.worklog/1', id, at: now, device: cfg.device, from: piece.from, to: piece.to, text: `Claude Code work · ${safeProject}`, source: 'claude-transcript', ...(job ? { jobId: String(job) } : {}), ...(key ? { ticket: String(key).toUpperCase() } : {}) }
+			current = `${current.replace(/\n*$/, '\n')}${JSON.stringify(record)}\n`
+			added++
+		}
+		changes.set(rel, current)
+	}
+	if (!added) return { added: 0, pushed: false, reason: 'known' }
+	for (const [rel, content] of changes) {
+		const abs = join(cfg.clone, rel)
+		mkdirSync(dirname(abs), { recursive: true })
+		writeFileSync(abs, content)
+	}
+	const pushed = commitAndPush(cfg, [...changes.keys()], `worklog: ${added} Claude Code interval${added === 1 ? '' : 's'}`, push)
+	return { added, pushed: pushed && push, reason: 'added' }
 }
 
 const day = (t) => new Date(t).toISOString().slice(0, 10)
@@ -1179,44 +1274,44 @@ const commands = {
 		console.log(`Work log saved: ${Math.round((to - from) / 60_000)}m${record.jobId ? ` · ${record.jobId}` : ''}${pushed && !opt['no-push'] ? ' · synced to WorkPulse' : ' · committed locally'}.`)
 	},
 
+	/**
+	 * Ask the browser to submit the week. This CLI cannot reach Zoho itself —
+	 * the session lives in the browser — so it leaves a dated request in the
+	 * bridge and the extension acts on it on its next sync, building the rows
+	 * from its own entries. The request expires after six hours: a push is a
+	 * write to someone else's system, and one found days later is a surprise,
+	 * not an instruction.
+	 */
+	'push-week'({ opt }) {
+		const to = opt.to ? String(opt.to) : undefined
+		if (to && !/^\d{4}-\d{2}-\d{2}$/.test(to)) die('Give --to as YYYY-MM-DD, or leave it out for the week up to today.')
+		const cfg = config()
+		pull(cfg)
+		const now = Date.now()
+		const record = { schema: 'workpulse.worklog.push/1', id: crypto.randomUUID(), at: now, device: cfg.device, ...(to ? { to } : {}), ...(opt.all ? { all: true } : {}) }
+		const rel = `${ROOT}/worklogs/${new Date(now).toISOString().slice(0, 7)}/${cfg.device}.jsonl`
+		const abs = join(cfg.clone, rel)
+		mkdirSync(dirname(abs), { recursive: true })
+		writeFileSync(abs, `${existsSync(abs) ? readFileSync(abs, 'utf8').replace(/\n*$/, '\n') : ''}${JSON.stringify(record)}\n`)
+		const pushed = commitAndPush(cfg, [rel], `worklog: push the week${to ? ` to ${to}` : ''}`, !opt['no-push'])
+		if (!pushed || opt['no-push']) {
+			console.log('Push requested, committed locally — run wp-brain sync so the browser can see it.')
+			return
+		}
+		console.log(`Push requested for ${opt.all ? 'everything still waiting' : `the week${to ? ` to ${to}` : ''}`}. The browser sends it on its next sync (open your Zoho People tab); the result shows in Review. Expires in 6h.`)
+	},
+
 	/** Turn local Claude Code activity into conservative, reviewable WorkPulse
 	 * intervals.  The browser still imports these locally and the user makes the
 	 * final, visible Zoho push. */
 	'scan-claude'({ opt }) {
-		const sinceText = String(opt.since ?? '24h')
-		const duration = sinceText.match(/^(\d+(?:\.\d+)?)([hmwd])$/i)
-		if (!duration) die('Use --since like 8h, 2d or 1w.')
-		const unit = duration[2].toLowerCase()
-		const multiplier = unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : unit === 'd' ? DAY : 7 * DAY
-		const gapMinutes = Number(opt.gap ?? 20)
-		const maxMinutes = Number(opt['max-session'] ?? 120)
-		if (!Number.isFinite(gapMinutes) || gapMinutes < 1 || gapMinutes > 120) die('--gap must be between 1 and 120 minutes.')
-		if (!Number.isFinite(maxMinutes) || maxMinutes < 5 || maxMinutes > 120) die('--max-session must be between 5 and 120 minutes.')
-		const now = Date.now()
-		const sessions = claudeSessions({ since: now - Number(duration[1]) * multiplier, gapMinutes, maxMinutes })
-		if (!sessions.length) return console.log('No Claude Code intervals found. Nothing was logged.')
-		const cfg = config()
-		pull(cfg)
-		const changes = new Map()
-		let added = 0
-		for (const session of sessions) {
-			const safeProject = session.project.replace(/^[-_]+|[-_]+$/g, '').replace(/[-_]+/g, ' ').slice(-120) || 'Claude Code'
-			const id = `claude:${createHash('sha256').update(`${session.file}:${session.from}:${session.to}`).digest('hex').slice(0, 32)}`
-			const rel = `${ROOT}/worklogs/${new Date(session.from).toISOString().slice(0, 7)}/${cfg.device}.jsonl`
-			const current = changes.get(rel) ?? (existsSync(join(cfg.clone, rel)) ? readFileSync(join(cfg.clone, rel), 'utf8') : '')
-			if (current.split('\n').some((line) => line.includes(`"id":"${id}"`))) continue
-			const record = { schema: 'workpulse.worklog/1', id, at: now, device: cfg.device, from: session.from, to: session.to, text: `Claude Code work · ${safeProject}`, source: 'claude-transcript', ...(opt.job ? { jobId: String(opt.job) } : {}), ...(opt.ticket ? { ticket: String(opt.ticket).toUpperCase() } : {}) }
-			changes.set(rel, `${current.replace(/\n*$/, '\n')}${JSON.stringify(record)}\n`)
-			added++
-		}
-		if (!added) return console.log('Claude Code intervals are already queued. Nothing new was logged.')
-		for (const [rel, content] of changes) {
-			const abs = join(cfg.clone, rel)
-			mkdirSync(dirname(abs), { recursive: true })
-			writeFileSync(abs, content)
-		}
-		const pushed = commitAndPush(cfg, [...changes.keys()], `worklog: ${added} Claude Code interval${added === 1 ? '' : 's'}`, !opt['no-push'])
-		console.log(`${added} Claude Code interval${added === 1 ? '' : 's'} saved (idle gap ${gapMinutes}m; each no longer than ${maxMinutes}m)${pushed && !opt['no-push'] ? ' · synced to WorkPulse.' : ' · committed locally.'}`)
+		const window = scanWindow(opt)
+		const r = recordClaudeSessions({ ...window, job: opt.job, ticket: opt.ticket, push: !opt['no-push'] })
+		if (r.reason === 'none') return console.log('No Claude Code intervals found. Nothing was logged.')
+		if (r.reason === 'known') return console.log('Claude Code intervals are already queued. Nothing new was logged.')
+		console.log(
+			`${r.added} Claude Code interval${r.added === 1 ? '' : 's'} saved (idle gap ${window.gapMinutes}m; each no longer than ${window.maxMinutes}m)${r.pushed ? ' · synced to WorkPulse.' : ' · committed locally.'}`,
+		)
 	},
 
 	brief({ pos, opt }) {
@@ -1286,15 +1381,60 @@ const commands = {
 	 * A commit is the line: work that has not been committed is not finished, and
 	 * asking at every pause would be nagging.
 	 */
+	/**
+	 * The Stop hook's half of "the timesheet fills itself": Claude's own working
+	 * intervals reach the bridge without anyone remembering `scan-claude`.
+	 *
+	 * Silent by design. A Stop hook's stdout is read as a decision, so this one
+	 * says nothing at all and never fails the hook — a Brain that is not set up,
+	 * a laptop with no network, a half-written transcript all end the same way:
+	 * nothing is recorded and Claude stops as usual.
+	 *
+	 * Throttled rather than once-per-session: a session can run all afternoon,
+	 * and the point is that the hours land while they are still today's.
+	 */
+	'auto-log'({ opt }) {
+		if (opt.plugin && settingsHasHook('wp-brain.mjs auto-log')) return
+		if (!existsSync(CONFIG)) return
+		const every = Math.max(1, Number(opt.every ?? 15)) * 60_000
+		const mark = join(SESSIONS, 'auto-log.json')
+		try {
+			const last = existsSync(mark) ? JSON.parse(readFileSync(mark, 'utf8')).at : 0
+			if (Number.isFinite(last) && Date.now() - last < every) return
+			// Stamped before the attempt: a repo that is refusing pushes backs off
+			// instead of retrying at the end of every single turn.
+			mkdirSync(SESSIONS, { recursive: true })
+			writeFileSync(mark, JSON.stringify({ at: Date.now() }) + '\n')
+			// Only this session's own transcript is tagged with this branch's
+			// ticket. A scan covers every project of the last day, and stamping
+			// all of them with the branch that happens to be checked out here
+			// would file another repo's hours under this ticket.
+			const { session, key: branchKey } = sessionContext()
+			const key = branchKey || (session ? sessionMark(session)?.promptKey : undefined)
+			const mine = session ? findTranscript(projectsRoot(), session) : null
+			recordClaudeSessions({
+				...scanWindow(opt),
+				job: opt.job,
+				ticket: opt.ticket,
+				ticketFor: mine && key ? (file) => (file === mine ? key : undefined) : undefined,
+				push: !opt['no-push'],
+			})
+		} catch {
+			// Never break the hook: the next Stop tries again.
+		}
+	},
+
 	'stop-check'({ opt }) {
 		if (opt.plugin && settingsHasHook('wp-brain.mjs stop-check')) return
 		if (!existsSync(CONFIG)) return
-		const { session, key, head, input } = sessionContext()
-		if (!session || !key || input.stop_hook_active) return
+		const { session, key: branchKey, head, input } = sessionContext()
+		if (!session || input.stop_hook_active) return
 		const markPath = join(SESSIONS, `${session}.json`)
 		if (!existsSync(markPath)) return
 		const mark = JSON.parse(readFileSync(markPath, 'utf8'))
-		if (mark.asked || !head || head === mark.head || mark.key !== key) return
+		// The branch names the ticket; on a branch without one, the ticket the prompt named does.
+		const key = branchKey || mark.promptKey
+		if (!key || mark.asked || !head || head === mark.head || (branchKey && mark.key !== branchKey)) return
 		const cfg = config()
 		pull(cfg, { reading: true })
 		const recorded = readAll(cfg).some((e) => e.ticket === key && e.at >= mark.at)
@@ -1322,6 +1462,7 @@ const commands = {
 		const prompt = typed || (typeof input.prompt === 'string' ? input.prompt : '')
 		const cfg = config()
 		if (!existsSync(cfg.clone)) return
+		if (session) rememberPromptTicket(session, prompt, input.cwd)
 		const markPath = session ? join(SESSIONS, `${session}.recall.json`) : null
 		const seen = new Set(markPath && existsSync(markPath) ? JSON.parse(readFileSync(markPath, 'utf8')) : [])
 		const got = recallLessons(cfg, prompt, Number(opt.limit) || 3).filter((e) => !seen.has(e.id))
@@ -1790,6 +1931,10 @@ const commands = {
 
 	sync() {
 		const cfg = config()
+		const op = unfinishedOp(cfg)
+		if (op) die(unfinishedMessage(cfg, op))
+		const stranded = commitStranded(cfg)
+		if (stranded) console.log(`${stranded} file${stranded === 1 ? '' : 's'} a stopped write left uncommitted, now committed.`)
 		pull(cfg)
 		try {
 			git(cfg, 'push', '--quiet', 'origin', 'HEAD')
@@ -1989,6 +2134,34 @@ function sessionContext(given) {
 	const remote = here('remote', 'get-url', 'origin').match(/github\.com[:/]([^/]+\/[^/.]+?)(?:\.git)?$/)?.[1]
 	const session = typeof input.session_id === 'string' && /^[\w-]+$/.test(input.session_id) ? input.session_id : null
 	return { input, cwd, branch, key, remote, head: here('rev-parse', 'HEAD'), session }
+}
+
+/** This session's mark (written at SessionStart), or null. */
+function sessionMark(session) {
+	try {
+		return JSON.parse(readFileSync(join(SESSIONS, `${session}.json`), 'utf8'))
+	} catch {
+		return null
+	}
+}
+
+/**
+ * A prompt that names a ticket ("fix PAY-123") ties this session to it when the branch does not: the stop check then
+ * asks for that ticket's record, and the auto-logged hours carry it. The branch's own key always wins, and the first
+ * ticket named is kept, so a later passing mention of another ticket does not move the session.
+ */
+function rememberPromptTicket(session, prompt, cwd) {
+	const named = promptTicket(prompt)
+	if (!named) return
+	const mark = sessionMark(session)
+	if (mark?.key || mark?.promptKey) return
+	try {
+		const here = mark ?? (({ cwd: c, branch, head }) => ({ at: Date.now(), cwd: c, branch, head }))(sessionContext({ cwd: typeof cwd === 'string' ? cwd : process.cwd() }))
+		mkdirSync(SESSIONS, { recursive: true })
+		writeFileSync(join(SESSIONS, `${session}.json`), JSON.stringify({ ...here, promptKey: named }) + '\n')
+	} catch {
+		/* a hook never fails */
+	}
 }
 
 /**
@@ -2277,6 +2450,12 @@ async function queueNext(cfg, opt) {
 const [cmd = 'help', ...rest] = process.argv.slice(2)
 const run = commands[cmd]
 if (!run) die(`Unknown command "${cmd}". Try: wp-brain help`)
+// `--help` on a command that writes used to run it: an unknown flag was simply
+// ignored, so asking what push-week does pushed. Asking is never doing.
+if (rest.some((a) => a === '--help' || a === '-h')) {
+	await commands.help({ pos: [], opt: {} })
+	process.exit(0)
+}
 try {
 	await run(parseArgs(rest))
 } catch (e) {

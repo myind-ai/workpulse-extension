@@ -9,6 +9,8 @@ import { DayBar } from '@/ui/DayBar'
 import { useAction } from '@/ui/hooks'
 
 const MIN_TEXT = 10
+/** Long enough not to write on every keystroke, short enough that a close a second later still keeps it. */
+const DRAFT_DEBOUNCE_MS = 400
 
 /** The same colours the Tasks page uses, so a task looks the same everywhere. */
 const PRIORITY_COLOUR = { high: 'var(--wp-danger)', normal: 'var(--wp-accent)', low: 'var(--wp-border)' } as const
@@ -17,11 +19,15 @@ export function PromptView({ ctx, blocking }: { ctx: PromptContext; blocking: bo
 	// Filled before it is seen. An empty box is where this product dies:
 	// somebody who cannot remember skips the card, and skipping once is how
 	// every tool anybody has tried quietly stopped being used.
-	const [text, setText] = useState(ctx.guess ?? '')
+	//
+	// What you had typed for this slot on another surface comes first: closing
+	// the overlay, the window or the popup must never cost the sentence.
+	const d = ctx.draft
+	const [text, setText] = useState(d?.text ?? ctx.guess ?? '')
 	const [sharpened, setSharpened] = useState(false)
-	const [jobId, setJobId] = useState(ctx.defaultJobId)
-	const [taskUid, setTaskUid] = useState(ctx.timer?.task.uid ?? '')
-	const [minutes, setMinutes] = useState(ctx.minutes)
+	const [jobId, setJobId] = useState(d?.jobId ?? ctx.defaultJobId)
+	const [taskUid, setTaskUid] = useState(d?.taskUid ?? ctx.timer?.task.uid ?? '')
+	const [minutes, setMinutes] = useState(d?.minutes != null && d.minutes <= Math.max(ctx.totalMinutes, 1) ? d.minutes : ctx.minutes)
 	const [adding, setAdding] = useState(false)
 	const [newTask, setNewTask] = useState('')
 	const [tasks, setTasks] = useState(ctx.tasks)
@@ -32,6 +38,46 @@ export function PromptView({ ctx, blocking }: { ctx: PromptContext; blocking: bo
 	useEffect(() => {
 		area.current?.focus()
 	}, [])
+
+	// The draft: saved a moment after each change, and at once when the surface
+	// goes away. Not after an answer — the slot is done, and a late write would
+	// bring back a draft the save has just cleared.
+	const answered = useRef(false)
+	const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+	const latest = useRef({ slotStart: ctx.slotStart, text, jobId, taskUid, minutes })
+	const first = useRef(true)
+	const flush = () => {
+		if (timer.current) clearTimeout(timer.current)
+		timer.current = null
+		if (answered.current) return
+		const v = latest.current
+		void call('savePromptDraft', { ...v, jobId: v.jobId || undefined, taskUid: v.taskUid || undefined }).catch(() => undefined)
+	}
+	useEffect(() => {
+		latest.current = { slotStart: ctx.slotStart, text, jobId, taskUid, minutes }
+		if (first.current) {
+			first.current = false
+			return
+		}
+		if (timer.current) clearTimeout(timer.current)
+		timer.current = setTimeout(flush, DRAFT_DEBOUNCE_MS)
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [text, jobId, taskUid, minutes, ctx.slotStart])
+	useEffect(() => {
+		const away = () => timer.current && flush()
+		window.addEventListener('pagehide', away)
+		return () => {
+			window.removeEventListener('pagehide', away)
+			away()
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [])
+	/** The slot is answered: nothing more to keep. */
+	const settle = () => {
+		answered.current = true
+		if (timer.current) clearTimeout(timer.current)
+		timer.current = null
+	}
 
 	// What the browser remembers about this hour, when you have allowed it. A
 	// prompt for your own sentence, never an answer written on your behalf.
@@ -109,9 +155,29 @@ export function PromptView({ ctx, blocking }: { ctx: PromptContext; blocking: bo
 	 * is for when you have already punched somewhere else: it records it here, and
 	 * nothing asks again.
 	 */
+	const takeBreak = () =>
+		run(async () => {
+			settle()
+			try {
+				await call('takeBreak', ctx.slotStart, ctx.slotEnd)
+			} catch (e) {
+				answered.current = false
+				flush()
+				throw e
+			}
+		})
+
 	const save = (out?: 'punch' | 'done') =>
 		run(async () => {
-			await call('saveEntry', { slotStart: ctx.slotStart, slotEnd: ctx.slotEnd, text, jobId: jobId || undefined, taskUid: taskUid || undefined, minutes })
+			settle()
+			try {
+				await call('saveEntry', { slotStart: ctx.slotStart, slotEnd: ctx.slotEnd, text, jobId: jobId || undefined, taskUid: taskUid || undefined, minutes })
+			} catch (e) {
+				// Not saved: the draft is still the only copy, so keep keeping it.
+				answered.current = false
+				flush()
+				throw e
+			}
 			if (out === 'punch') await call('checkOut')
 			if (out === 'done') await call('confirmAttendance', 'out')
 		})
@@ -152,7 +218,7 @@ export function PromptView({ ctx, blocking }: { ctx: PromptContext; blocking: bo
 			{ctx.awayNote && (
 				<div className="wp-banner">
 					<span className="wp-grow">{ctx.awayNote} — was that a break?</span>
-					<button type="button" className="wp-btn wp-btn-sm" disabled={busy} onClick={() => run(() => call('takeBreak', ctx.slotStart, ctx.slotEnd))}>
+					<button type="button" className="wp-btn wp-btn-sm" disabled={busy} onClick={takeBreak}>
 						Lunch / break
 					</button>
 				</div>
@@ -173,6 +239,11 @@ export function PromptView({ ctx, blocking }: { ctx: PromptContext; blocking: bo
 				<label className="wp-label" htmlFor="wp-text">
 					What did you work on?
 				</label>
+				{d && (
+					<div className="wp-faint wp-small" data-wp="draft-restored" style={{ marginBottom: 4 }}>
+						Picked up where you left off.
+					</div>
+				)}
 				<textarea
 					id="wp-text"
 					ref={area}
@@ -362,16 +433,21 @@ export function PromptView({ ctx, blocking }: { ctx: PromptContext; blocking: bo
 			<div className="wp-between">
 				<div className="wp-row">
 					{!ctx.awayNote && (
-						<button type="button" className="wp-btn wp-btn-ghost" disabled={busy} onClick={() => run(() => call('takeBreak', ctx.slotStart, ctx.slotEnd))}>
+						<button type="button" className="wp-btn wp-btn-ghost" disabled={busy} onClick={takeBreak}>
 							Lunch / break
 						</button>
 					)}
 				</div>
 				<div className="wp-row">
 					{blocking ? (
-						<button type="button" className="wp-btn wp-btn-ghost" disabled={busy} onClick={() => run(() => call('snooze'))}>
-							Snooze 10 min
-						</button>
+						<>
+							<button type="button" className="wp-btn wp-btn-ghost" disabled={busy} onClick={() => run(() => call('snooze'))}>
+								Snooze 10 min
+							</button>
+							<button type="button" className="wp-btn wp-btn-ghost" disabled={busy} title="No more hourly cards today. Check-out and the wrap-up still come." onClick={() => run(() => call('pausePrompts', true))}>
+								Pause for today
+							</button>
+						</>
 					) : (
 						<button type="button" className="wp-btn wp-btn-ghost" disabled={busy} onClick={() => run(() => call('dismiss'))}>
 							Cancel

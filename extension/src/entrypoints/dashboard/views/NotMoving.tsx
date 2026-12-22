@@ -35,6 +35,7 @@ export function NotMoving({ compact }: { compact?: boolean }) {
 					<span className="wp-grow" style={{ minWidth: 0 }}>
 						<span className="wp-chip wp-chip-warn">waiting</span> <strong>{w.key ?? w.title}</strong>
 						{w.key && <span className="wp-muted"> {w.title}</span>}
+						{w.reason && <span className="wp-muted"> — {w.reason}</span>}
 					</span>
 					<span className="wp-muted">
 						{w.hereDays || w.days} working day{(w.hereDays || w.days) === 1 ? '' : 's'}

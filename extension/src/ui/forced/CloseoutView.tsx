@@ -81,7 +81,7 @@ export function CloseoutView({ pending }: { pending: Pending }) {
 			<div className="wp-card-flat wp-stack-sm">
 				<span className="wp-eyebrow">{pending.leftGuessed ? 'Best guess' : 'You stopped at'}</span>
 				<div className="wp-row">
-					<TimeField label="The time you stopped" value={at} onChange={(v) => v && setAt(v)} width={110} />
+					<TimeField label="The time you stopped" value={at} onChange={(v) => v && setAt(v)} width={128} />
 					<span className="wp-muted wp-small">{pending.leftWhy}</span>
 				</div>
 			</div>

@@ -4,6 +4,9 @@
 // in-process lock so service-worker events can't interleave read-modify-writes.
 
 import type { DayPlan } from '@/core/briefing'
+import { addLine, type AuditLine } from '@/core/audit'
+import { workMinutes } from '@/core/day-totals'
+import { afterScan, needsAction } from '@/core/issues'
 import type { Goal } from '@/core/goals'
 import type { Learning } from '@/core/learn'
 import type { Meeting } from '@/core/meetings'
@@ -48,6 +51,19 @@ export function memoryKV(seed: Record<string, unknown> = {}): KV & { data: Recor
 }
 
 export const uid = () => crypto.randomUUID()
+
+/** A draft older than this belongs to a slot nobody will be asked about again. */
+export const PROMPT_DRAFT_TTL = 36 * 60 * 60_000
+
+/** The hourly card as it was left: the words, the job, the task and the minutes. */
+export interface PromptDraft {
+	slotStart: number
+	text: string
+	jobId?: string
+	taskUid?: string
+	minutes?: number
+	at: number
+}
 
 /** Set when the user starts a guided step; the helper on Zoho's pages reads it. */
 export interface SetupFlags {
@@ -141,6 +157,12 @@ export interface PageSource {
 
 const emptySource = (): PageSource => ({ seen: [] })
 
+/** What opens something of yours: the GitHub token, the AI key, a Zoho sign-in. */
+const KEYS = new Set(['syncToken', 'llmKey', 'auth'])
+
+/** A backup file gets mailed, synced and left in Downloads. A key in it is a leaked key. */
+const withoutKeys = (bag: Record<string, unknown>) => Object.fromEntries(Object.entries(bag).filter(([k]) => !KEYS.has(k)))
+
 export class Store {
 	private chain: Promise<unknown> = Promise.resolve()
 
@@ -197,7 +219,7 @@ export class Store {
 		return dates.map((date) => {
 			const day = (bag[`day:${date}`] as Day | undefined) ?? { date, timelogStatus: 'pending' as TimelogStatus, isOff: false }
 			const entries = (bag[`entries:${date}`] as Entry[] | undefined) ?? []
-			const logged = entries.reduce((a, e) => (e.kind === 'work' ? a + e.minutes : a), 0)
+			const logged = workMinutes(entries)
 			return {
 				date,
 				// What you wrote down, or failing that what Zoho says you worked —
@@ -283,23 +305,32 @@ export class Store {
 	}
 
 	async openIssues(): Promise<Issue[]> {
-		return (await this.issues()).filter((i) => i.resolvedAt == null).sort((a, b) => a.date.localeCompare(b.date))
+		return (await this.issues()).filter(needsAction).sort((a, b) => a.date.localeCompare(b.date))
 	}
 
-	/** Upserts flagged days and resolves open issues in [from, to] that no longer flag. */
-	applyScan(found: Omit<Issue, 'firstSeen'>[], from: string, to: string, now: number) {
+	/** The list after a scan: new days, days that came back, and days that are now fine. */
+	applyScan(found: Omit<Issue, 'firstSeen'>[], from: string, to: string, now: number, source: 'zoho' | 'local') {
 		return this.lock(async () => {
-			const byDate = new Map((await this.issues()).map((i) => [i.date, i]))
-			for (const f of found) {
-				const old = byDate.get(f.date)
-				byDate.set(f.date, { ...f, firstSeen: old?.firstSeen ?? now, resolvedAt: undefined })
-			}
-			const flagged = new Set(found.map((f) => f.date))
-			for (const i of byDate.values()) {
-				if (i.resolvedAt == null && i.date >= from && i.date <= to && !flagged.has(i.date)) i.resolvedAt = now
-			}
-			await this.write('issues', [...byDate.values()])
+			await this.write('issues', afterScan(await this.issues(), found, { from, to, now, source }))
 		})
+	}
+
+	// ── what left WorkPulse ────────────────────────────────────────────────
+	auditLog(): Promise<AuditLine[]> {
+		return this.read<AuditLine[]>('audit', [])
+	}
+
+	/** Adds one line. There is deliberately no way to edit or remove one. */
+	addAudit(line: AuditLine) {
+		return this.lock(async () => this.write('audit', addLine(await this.auditLog(), line)))
+	}
+
+	/** Every entry on record, oldest first: a ticket's hours are spread over all of it. */
+	async allEntries(): Promise<Entry[]> {
+		return Object.entries(await this.kv.all())
+			.filter(([k]) => k.startsWith('entries:'))
+			.flatMap(([, v]) => v as Entry[])
+			.sort((a, b) => a.slotStart - b.slotStart)
 	}
 
 	// ── tasks and timer ────────────────────────────────────────────────────
@@ -330,6 +361,39 @@ export class Store {
 			fn(r)
 			await this.write('runtime', r)
 			return r
+		})
+	}
+
+	// ── the hourly card's half-typed answer ─────────────────────────────────
+	/**
+	 * What was typed into the hourly card, one per slot, so closing the overlay,
+	 * the fallback window or the popup does not throw it away: whichever surface
+	 * opens the same slot next starts from it. Keyed by the slot's start, which
+	 * every surface computes the same way. Old ones are dropped as new ones come.
+	 */
+	async promptDrafts(): Promise<Record<string, PromptDraft>> {
+		return this.read<Record<string, PromptDraft>>('promptDraft', {})
+	}
+
+	async promptDraft(slotStart: number): Promise<PromptDraft | null> {
+		return (await this.promptDrafts())[String(slotStart)] ?? null
+	}
+
+	savePromptDraft(d: PromptDraft): Promise<void> {
+		return this.lock(async () => {
+			const keep = Object.fromEntries(Object.entries(await this.promptDrafts()).filter(([, x]) => d.at - x.at < PROMPT_DRAFT_TTL))
+			await this.write('promptDraft', { ...keep, [String(d.slotStart)]: d })
+		})
+	}
+
+	/** One slot's draft, or every draft when no slot is named. */
+	clearPromptDraft(slotStart?: number): Promise<void> {
+		return this.lock(async () => {
+			if (slotStart == null) return this.kv.remove(['promptDraft'])
+			const all = await this.promptDrafts()
+			if (!(String(slotStart) in all)) return
+			delete all[String(slotStart)]
+			await this.write('promptDraft', all)
 		})
 	}
 
@@ -365,14 +429,16 @@ export class Store {
 	 * to carry a day's work across a reinstall.
 	 */
 	async exportAll(): Promise<Record<string, unknown>> {
-		return this.kv.all()
+		return withoutKeys(await this.kv.all())
 	}
 
 	/** Puts a backup back. Existing keys are overwritten, others left alone. */
 	async importAll(data: Record<string, unknown>): Promise<number> {
-		const keys = Object.keys(data)
+		// An older file may still carry someone's keys; they are not brought in.
+		const safe = withoutKeys(data)
+		const keys = Object.keys(safe)
 		if (!keys.length) return 0
-		await this.kv.set(data)
+		await this.kv.set(safe)
 		return keys.length
 	}
 

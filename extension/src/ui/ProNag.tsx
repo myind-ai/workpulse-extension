@@ -11,6 +11,7 @@ import { useState } from 'react'
 
 import { gate, type Gated, type Licence } from '@/core/licence'
 import { Icon } from '@/ui/Icon'
+import { SPONSOR_URL } from '@/entrypoints/dashboard/views/Support'
 
 const seen = (key: string): boolean => {
 	try {
@@ -40,7 +41,7 @@ export function ProNag({ feature, licence }: { feature: Gated; licence: Licence 
 		<div className="wp-nag wp-row wp-small">
 			<Icon name="bulb" size={14} />
 			<span className="wp-grow">{v.nag}</span>
-			<a className="wp-link wp-link-out" href="https://github.com/sponsors" target="_blank" rel="noreferrer">
+			<a className="wp-link wp-link-out" href={SPONSOR_URL} target="_blank" rel="noreferrer">
 				Pro
 			</a>
 			<button className="wp-action wp-muted" title="Hide this — it will not come back" onClick={dismiss}>

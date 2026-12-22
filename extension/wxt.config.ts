@@ -22,9 +22,17 @@ export default defineConfig({
 		},
 	},
 	manifest: {
-		name: 'WorkPulse',
-		description: 'Hourly work log, check-in reminders and timesheet push that keep Zoho People gap-free. Works from your own signed-in Zoho tab.',
-		version: '1.7.0',
+		// The Store indexes this, not anything typed into the dashboard: a bare
+		// "WorkPulse" is a name nobody searches for. The toolbar keeps the short
+		// name through action.default_title, so only chrome://extensions and the
+		// Store listing carry the long one. 70 of the Store's 75 characters; "for" says
+		// it is a tool for Zoho People, not one made by Zoho. Every word of
+		// "zoho people timesheet", "zoho attendance", "work log" and "timesheet reminder"
+		// is in it (docs/STORE-LISTING.md → Search terms).
+		name: 'WorkPulse for Zoho People — timesheet, attendance & work log reminders',
+		// 126 of 132. What shows on the search card next to the rating.
+		description: 'Check-in reminders and one question an hour keep your Zoho People timesheet complete, and catch missed punches before payroll.',
+		version: '1.7.1',
 		// Pins the extension ID for local installs (private key in .secrets/,
 		// gitignored). The Web Store issues its own id, and rejects a build that
 		// carries someone else's key, so the store build omits it.

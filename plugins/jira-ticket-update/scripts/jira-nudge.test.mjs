@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { eventOf, guessMoves, keysIn, prefixesFrom } from './jira-nudge.mjs'
+import { eventOf, guessMoves, keyTextOf, keysIn, prefixesFrom } from './jira-nudge.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./jira-nudge.mjs', import.meta.url))
 const run = (args, input, env) =>
@@ -15,6 +15,16 @@ const run = (args, input, env) =>
 test('keys: real ones count, look-alikes do not', () => {
 	assert.deepEqual(keysIn('fix: PAY-2433 and LEAP-19, UTF-8, SHA-256'), ['PAY-2433', 'LEAP-19'])
 	assert.deepEqual(keysIn('PAY-1 LEAP-2', ['LEAP']), ['LEAP-2'])
+})
+
+test('key text: only the message, title or merge args, never the rest of the command', () => {
+	const heredoc = `python3 - <<'EOF'\nrow = "upload fails with ITMS-91169 and FOO-12"\nEOF\ngit add docs && git commit -q -m "docs: Apple sign-in on"`
+	assert.deepEqual(keysIn(keyTextOf(heredoc, 'commit')), [])
+	assert.deepEqual(keysIn(keyTextOf('git commit -m "fix: PAY-12 retry" -m "Refs LEAP-3"', 'commit')), ['PAY-12', 'LEAP-3'])
+	assert.deepEqual(keysIn(keyTextOf("git commit --message='feat: PAY-7 x'", 'commit')), ['PAY-7'])
+	assert.deepEqual(keysIn(keyTextOf('echo OPS-1 && gh pr create --title "PAY-9: x" --body "y"', 'pr_opened')), ['PAY-9'])
+	assert.deepEqual(keysIn(keyTextOf('gh pr merge PAY-4-branch --squash; echo OPS-2', 'pr_merged')), ['PAY-4'])
+	assert.deepEqual(keysIn('Apple ITMS-90683 and AES-256'), [])
 })
 
 test('events: commit, PR opened, PR merged, through rtk too', () => {

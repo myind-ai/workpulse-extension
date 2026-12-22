@@ -8,12 +8,13 @@
 // files whose sha moved are fetched. Writing is one commit to a file only this
 // browser writes, so nothing anybody else wrote can be overwritten.
 
-import { ackFiles, appendLine, brainOf, cleanSaveUrl, changedFiles, devicesOf, duplicateOf, EDITABLE, entriesPath, inboxPath, LIBRARY_FILES, newEntry, secretsIn, shortId, sourceKey, sourceOf, summarise, type BridgeEntry, type Device, type EditableField, type InboxMessage, type SavedUrl, type Summary } from '@/core/bridge'
+import { ackFiles, uncoveredPieces, appendLine, brainOf, cleanSaveUrl, changedFiles, devicesOf, duplicateOf, EDITABLE, entriesPath, inboxPath, LIBRARY_FILES, newEntry, parsePushRequest, secretsIn, shortId, sourceKey, sourceOf, summarise, type BridgeEntry, type Device, type EditableField, type InboxMessage, type PushRequest, type SavedUrl, type SentAsk, type Summary } from '@/core/bridge'
 import { applyMeta, libraryFromTree, type LibraryItem } from '@/core/library'
 import { brainRecord, openWork, type OpenWork } from '@/core/brain-index'
 import { relatedTo } from '@/core/brain-query'
 import { dueForCheck, readRelease, RELEASES_API, UPDATE_CMD, type Release, type UpdateState } from '@/core/update'
 import { enabled } from '@/core/features'
+import { jobForTicket, ticketOf } from '@/core/job-match'
 import { parseRepo } from '@/core/sync'
 import { istDate } from '@/core/time'
 import { GitHub } from '@/lib/github'
@@ -39,6 +40,8 @@ export interface BridgeView {
 	queued: number
 	/** Pages sent with Save to Brain, newest first, and where the CLI is with each. */
 	saved: SavedUrl[]
+	/** Requests sent to Claude Code from here, newest first, and whether one was picked up. */
+	asks: SentAsk[]
 	/** Where to pick up: the newest next action per ticket, last 30 days. */
 	open: OpenWork[]
 	/** Archived entries: out of every list, search and brief, kept for Restore. */
@@ -77,12 +80,13 @@ export class BridgeCommands extends PageCommands {
 		const rt = await this.store.runtime()
 		const seen = new Set(rt.bridge?.importedWorklogs ?? [])
 		const dismissed = new Set(rt.bridge?.dismissedWorklogs ?? [])
+		const [jobs, settings] = await Promise.all([this.store.jobs(), this.store.settings()])
 		let added = 0
 		for (const [path, body] of Object.entries(files)) {
 			if (!/^bridge\/worklogs\/\d{4}-\d{2}\/.+\.jsonl$/.test(path)) continue
 			for (const line of body.split('\n')) {
 				try {
-					const w = JSON.parse(line) as { schema?: string; id?: string; from?: number; to?: number; text?: string; jobId?: string }
+					const w = JSON.parse(line) as { schema?: string; id?: string; from?: number; to?: number; text?: string; jobId?: string; ticket?: string }
 					if (w.schema !== 'workpulse.worklog/1' || !w.id || !Number.isFinite(w.from) || !Number.isFinite(w.to) || w.to! <= w.from! || w.to! > now || typeof w.text !== 'string' || !w.text.trim()) continue
 					const minutes = Math.round((w.to! - w.from!) / 60_000)
 					if (minutes < 1 || minutes > 12 * 60) continue
@@ -96,9 +100,20 @@ export class BridgeCommands extends PageCommands {
 						seen.add(w.id)
 						continue
 					}
-					await this.store.addEntry({ date: istDate(w.from!), slotStart: w.from!, slotEnd: w.to!, text: w.text.trim().slice(0, 500), jobId: w.jobId || undefined, minutes, kind: 'work', auto: true, bridgeWorklogId: w.id })
+					// Claude knows the ticket, never Zoho's id for the task. Resolve it
+					// here or the row arrives with no task, which the API push refuses
+					// and the page push used to send under the template's task.
+					const ticket = ticketOf(w)
+					const jobId = w.jobId || jobForTicket(jobs, ticket, settings.defaultJobId)
+					// Only the time not already on the day: parallel sessions, sub-agents
+					// and an hour you logged yourself must not be counted twice.
+					const covered = local.filter((e) => Number.isFinite(e.slotStart) && Number.isFinite(e.slotEnd)).map((e) => ({ from: e.slotStart!, to: e.slotEnd! }))
+					const pieces = uncoveredPieces(w.from!, w.to!, covered).filter((p) => p.to - p.from >= 60_000)
+					for (const p of pieces) {
+						await this.store.addEntry({ date: istDate(p.from), slotStart: p.from, slotEnd: p.to, text: w.text.trim().slice(0, 500), jobId: jobId || undefined, minutes: Math.round((p.to - p.from) / 60_000), kind: 'work', auto: true, bridgeWorklogId: w.id, ...(ticket ? { ticket } : {}) })
+					}
 					seen.add(w.id)
-					added++
+					if (pieces.length) added++
 				} catch {
 					// One incomplete line must not block the rest of the worklog file.
 				}
@@ -106,6 +121,42 @@ export class BridgeCommands extends PageCommands {
 		}
 		if (added || seen.size !== (rt.bridge?.importedWorklogs ?? []).length) await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, importedWorklogs: [...seen].slice(-2000) }))
 		return added
+	}
+
+	/**
+	 * A push the CLI asked for. The browser is the only side that can write to
+	 * Zoho — it holds the signed-in tab — so `wp-brain push-week` leaves a line
+	 * and this acts on it, once, while it is still fresh.
+	 *
+	 * The rows are built here from the local entries, never taken from the
+	 * request, and the outcome is kept for Review to show: the CLI is a one-way
+	 * street and otherwise a refusal would be invisible.
+	 */
+	private async runPushRequests(files: Record<string, string>, now: number): Promise<boolean> {
+		const rt = await this.store.runtime()
+		const done = new Set(rt.bridge?.pushedRequests ?? [])
+		const todo: PushRequest[] = []
+		for (const [path, body] of Object.entries(files)) {
+			if (!/^bridge\/worklogs\/\d{4}-\d{2}\/.+\.jsonl$/.test(path)) continue
+			for (const line of body.split('\n')) {
+				const r = parsePushRequest(line, now)
+				if (r && !done.has(r.id)) todo.push(r)
+			}
+		}
+		if (!todo.length) return false
+		// Asking three times in a row is one intention, not three pushes.
+		const newest = todo.reduce((a, b) => (b.at > a.at ? b : a))
+		let outcome: { status: string; message?: string }
+		try {
+			const p = newest.all ? await this.pushPending() : await this.pushWeek(newest.to)
+			outcome = { status: p.status, message: p.message }
+		} catch (e) {
+			// No Zoho tab, or no captured save: a reason to report, not to crash a sync.
+			outcome = { status: 'failed', message: (e as Error).message }
+		}
+		for (const r of todo) done.add(r.id)
+		await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, pushedRequests: [...done].slice(-200), cliPush: { at: now, to: newest.to, ...outcome } }))
+		return true
 	}
 	private async bridgeGithub(): Promise<GitHub | null> {
 		const [s, token] = await Promise.all([this.store.settings(), this.store.syncToken()])
@@ -142,6 +193,7 @@ export class BridgeCommands extends PageCommands {
 			summary: summarise(entries),
 			queued: queue.length,
 			saved: rt.bridge?.saved ?? [],
+			asks: rt.bridge?.asks ?? [],
 			open: openWork(entries, this.now() - 30 * 86_400_000),
 			archived: brainOf(rt, true).filter((e) => e.archived),
 		}
@@ -156,14 +208,22 @@ export class BridgeCommands extends PageCommands {
 		if (!enabled('BRIDGE_SYNC')) return { changed: 0, at: now }
 		const gh = await this.bridgeGithub()
 		if (!gh) return { changed: 0, at: now }
-		await this.flushQueue(gh).catch(() => undefined)
+		// A read that works and a write that does not is the ordinary shape of a
+		// token scoped Contents: Read. Swallowing this and then clearing `error`
+		// below told people their entries had gone to the repository when they
+		// were still sitting in this browser — the one lie the bridge must not
+		// tell. The reason is carried past the read and shown.
+		const flushError = await this.flushQueue(gh).then(
+			() => undefined,
+			(e: unknown) => `Saved here, but not sent: ${(e as Error).message}`,
+		)
 		const rt = await this.store.runtime()
 		try {
 			// A library that was never read (an upgrade from before it existed) needs the
 			// whole tree once, whatever ETag is stored, or a 304 would leave it empty.
 			const tree = await gh.treeIfChanged(force || rt.bridge?.library === undefined ? undefined : rt.bridge?.etag)
 			if (!tree) {
-				await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, polledAt: now, error: undefined }))
+				await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, polledAt: now, error: flushError }))
 				return { changed: 0, at: now }
 			}
 			const changes = changedFiles(rt.bridge?.shas ?? {}, tree.files)
@@ -180,16 +240,18 @@ export class BridgeCommands extends PageCommands {
 			if (!tree.truncated) for (const path of Object.keys(files)) if (!(path in shas)) delete files[path]
 			// Listed but not read: what is known stays, and its sha is not recorded, so a later poll reads it.
 			for (const path of unread) delete shas[path]
-			const acked = await this.readAcks(gh, rt.bridge?.saved ?? [], rt.bridge?.ackShas ?? {}, tree.files)
+			const acked = await this.readAcks(gh, rt.bridge?.saved ?? [], rt.bridge?.ackShas ?? {}, tree.files, rt.bridge?.asks ?? [])
 			let library = libraryFromTree(tree.files, rt.bridge?.library)
 			if (tree.truncated) {
 				const seen = new Set(library.map((i) => i.path))
 				library = [...library, ...(rt.bridge?.library ?? []).filter((i) => !seen.has(i.path))].sort((a, b) => a.path.localeCompare(b.path))
 			}
 			const libraryChanged = JSON.stringify(library) !== JSON.stringify(rt.bridge?.library)
-			await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, etag: acked.failed || unread.length ? undefined : tree.etag, shas, files, library, truncated: tree.truncated, polledAt: now, error: undefined, saved: (r.bridge?.saved ?? []).map((x) => acked.saved.find((y) => y.id === x.id) ?? x), ackShas: acked.ackShas }))
+			await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, etag: acked.failed || unread.length ? undefined : tree.etag, shas, files, library, truncated: tree.truncated, polledAt: now, error: flushError, saved: (r.bridge?.saved ?? []).map((x) => acked.saved.find((y) => y.id === x.id) ?? x), asks: (r.bridge?.asks ?? []).map((x) => acked.asks.find((y) => y.id === x.id) ?? x), ackShas: acked.ackShas }))
 			const imported = await this.importWorklogs(files, now)
-			if (fetch.length || imported || libraryChanged || acked.moved) this.env.ui.changed()
+			// After the import, so a request pushes the rows it was asking about.
+			const requested = await this.runPushRequests(files, now)
+			if (fetch.length || imported || libraryChanged || acked.moved || requested) this.env.ui.changed()
 			return { changed: fetch.length + imported, at: now }
 		} catch (e) {
 			const error = (e as Error).message
@@ -205,12 +267,23 @@ export class BridgeCommands extends PageCommands {
 	 * holds are read. A network failure or a missing blob is tried again next
 	 * poll; a file that is not valid is recorded and left, so it costs one read.
 	 */
-	private async readAcks(gh: GitHub, saved: SavedUrl[], seen: Record<string, string>, tree: { path: string; sha: string }[]): Promise<{ saved: SavedUrl[]; ackShas: Record<string, string>; moved: boolean; failed: boolean }> {
+	private async readAcks(gh: GitHub, saved: SavedUrl[], seen: Record<string, string>, tree: { path: string; sha: string }[], sentAsks: SentAsk[] = []): Promise<{ saved: SavedUrl[]; asks: SentAsk[]; ackShas: Record<string, string>; moved: boolean; failed: boolean }> {
 		const rows = saved.map((s) => ({ ...s }))
+		const asks = sentAsks.map((a) => ({ ...a }))
 		const ackShas = { ...seen }
 		let moved = false
 		let failed = false
 		for (const f of ackFiles(tree)) {
+			const ask = asks.find((a) => a.id === f.id)
+			if (ask) {
+				// A request is picked up by any ack at all: the file's path names the machine, so nothing need be read.
+				if (ask.state !== 'done') {
+					ask.state = 'done'
+					ask.by = /^bridge\/inbox\/acks\/([^/]+)\//.exec(f.path)?.[1]?.slice(0, 60)
+					moved = true
+				}
+				continue
+			}
 			const row = rows.find((s) => s.id === f.id)
 			if (!row || ackShas[f.path] === f.sha) continue
 			try {
@@ -232,7 +305,7 @@ export class BridgeCommands extends PageCommands {
 				failed = true
 			}
 		}
-		return { saved: rows, ackShas, moved, failed }
+		return { saved: rows, asks, ackShas, moved, failed }
 	}
 
 	/**
@@ -477,8 +550,13 @@ export class BridgeCommands extends PageCommands {
 	}
 
 	/** Ask whatever reads the inbox — the CLI skill — to do something. */
-	async bridgeAsk(text: string, ticket?: string, project?: string): Promise<void> {
-		await this.sendInbox({ text, ticket, project })
+	async bridgeAsk(text: string, ticket?: string, project?: string): Promise<SentAsk> {
+		const msg = await this.sendInbox({ text, ticket, project })
+		const ask: SentAsk = { id: msg.id, text: msg.text, ...(ticket ? { ticket } : {}), ...(project ? { project } : {}), at: msg.at, state: 'waiting' }
+		// The ETag goes so the next poll reads the tree and sees the ack as soon as it lands.
+		await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, asks: [ask, ...(r.bridge?.asks ?? [])].slice(0, 50), etag: undefined }))
+		this.env.ui.changed()
+		return ask
 	}
 
 	/**

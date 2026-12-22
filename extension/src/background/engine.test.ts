@@ -198,6 +198,58 @@ describe('a workday in reminder mode without Zoho', () => {
 		expect(ui.hidden).toBeGreaterThan(0)
 	})
 
+	it('without Zoho, the check-in button is the punch and nothing opens', async () => {
+		await store.saveSettings({ noZoho: true })
+		at('2026-10-12T09:16:00')
+		await engine.tick()
+		expect(await pending()).toMatchObject({ kind: 'checkin' })
+		expect(await cmd.checkIn()).toEqual({ result: 'done' })
+		expect(ui.opened).toEqual([])
+		expect((await store.day('2026-10-12')).checkedInAt).toBe(clock)
+		expect(await pending()).toBeNull()
+		at('2026-10-12T18:40:00')
+		expect(await cmd.checkOut()).toEqual({ result: 'done' })
+		expect((await store.day('2026-10-12')).checkedOutAt).toBe(clock)
+		await cmd.openZoho()
+		expect(ui.opened).toEqual([])
+	})
+
+	it('"pause for today" stops the hourly card until tomorrow, and Resume brings it back', async () => {
+		at('2026-10-12T09:00:00')
+		await cmd.confirmAttendance('in')
+		at('2026-10-12T10:00:00')
+		await engine.tick()
+		expect(await pending()).toMatchObject({ kind: 'prompt' })
+		await cmd.pausePrompts(true)
+		expect(await pending()).toBeNull()
+		expect((await store.day('2026-10-12')).promptsPaused).toBe(true)
+		at('2026-10-12T11:00:00')
+		await engine.tick()
+		at('2026-10-12T12:00:00')
+		await engine.tick()
+		expect(await pending()).toBeNull()
+		await cmd.pausePrompts(false)
+		at('2026-10-12T13:00:00')
+		await engine.tick()
+		expect(await pending()).toMatchObject({ kind: 'prompt' })
+	})
+
+	it('a pause does not carry into the next day', async () => {
+		at('2026-10-12T09:00:00')
+		await cmd.confirmAttendance('in')
+		await cmd.pausePrompts(true)
+		// Closing the day properly, so the next morning has nothing of yesterday's to ask first.
+		at('2026-10-12T18:40:00')
+		await cmd.confirmAttendance('out')
+		await cmd.markOff('2026-10-12')
+		at('2026-10-13T09:00:00')
+		expect((await store.day('2026-10-13')).promptsPaused).toBeFalsy()
+		await cmd.confirmAttendance('in')
+		at('2026-10-13T10:00:00')
+		await engine.tick()
+		expect(await pending()).toMatchObject({ kind: 'prompt' })
+	})
+
 	it('prompts hourly, validates, saves, snoozes and wraps up', async () => {
 		at('2026-10-12T09:00:00')
 		await cmd.confirmAttendance('in')
@@ -836,7 +888,7 @@ describe('pushing the timesheet without the API', () => {
 		expect(await cmd.pushDayViaPage('2026-10-12', rows)).toMatchObject({ status: 'pushing' })
 
 		const task = await cmd.writeTask()
-		const sent = new URLSearchParams(task!.bodies[0])
+		const sent = new URLSearchParams(task!.days[0].bodies[0])
 		expect(sent.get('Date')).toBe('12-10-2026')
 		expect(sent.get('loggedHrs')).toBe('01:35')
 		expect(sent.get('JobId')).toBe('JOB2')
@@ -924,11 +976,33 @@ describe('a pasted call must survive', () => {
 		await store.saveSettings({ zohoMode: 'timelogs' })
 		await cmd.addCurl(SAVE_CURL)
 		await cmd.pushDayViaPage('2026-10-12', [{ jobId: 'JOB', minutes: 150, description: 'Review PR' }])
-		const sent = new URLSearchParams((await cmd.writeTask())!.bodies[0])
+		const sent = new URLSearchParams((await cmd.writeTask())!.days[0].bodies[0])
 		expect(sent.get('loggedHrs')).toBe('02:30')
 		expect(sent.get('Work_Item')).toBe('Review PR')
 		expect(sent.get('Description')).toBe('') // not the same sentence twice
 		expect(sent.get('zp_formId')).toBe('FORM')
+	})
+
+	it('should send the job\u2019s own project, not the captured row\u2019s', async () => {
+		at('2026-10-12T19:00:00')
+		await store.saveSettings({ zohoMode: 'timelogs' })
+		await store.saveJobs([{ id: 'JOB2', name: 'Other task', project: 'HR Tools', projectId: 'PROJ2' }], Date.parse('2026-10-12T09:00:00Z'))
+		await cmd.addCurl(SAVE_CURL)
+		await cmd.pushDayViaPage('2026-10-12', [{ jobId: 'JOB2', minutes: 60, description: 'Onboarding' }])
+		const sent = new URLSearchParams((await cmd.writeTask())!.days[0].bodies[0])
+		expect(sent.get('JobId')).toBe('JOB2')
+		// PROJ is the project of the single row captured by hand; sending it with
+		// another project's job is the pair Zoho refuses.
+		expect(sent.get('Project')).toBe('PROJ2')
+	})
+
+	it('should leave the captured project alone for a job it has no id for', async () => {
+		at('2026-10-12T19:00:00')
+		await store.saveSettings({ zohoMode: 'timelogs' })
+		await cmd.addCurl(SAVE_CURL)
+		await cmd.pushDayViaPage('2026-10-12', [{ jobId: 'JOB', minutes: 60, description: 'Review PR' }])
+		const sent = new URLSearchParams((await cmd.writeTask())!.days[0].bodies[0])
+		expect(sent.get('Project')).toBe('PROJ')
 	})
 })
 
@@ -984,11 +1058,133 @@ describe('pushing only the entries you ticked', () => {
 		const [first] = await threeEntries()
 		await cmd.pushDay('2026-10-12', [{ jobId: 'JOB', minutes: 60, description: 'one' }], [first])
 		const task = await cmd.writeTask()
-		expect(task!.uids).toEqual([first])
+		expect(task!.days[0].uids).toEqual([first])
 
-		await cmd.reportTimelogs({ date: '2026-10-12', results: [{ ok: true, status: 200, body: 'ok' }], uids: task!.uids })
+		await cmd.reportTimelogs({ date: '2026-10-12', results: [{ ok: true, status: 200, body: 'ok' }], uids: task!.days[0].uids })
 		expect((await store.entries('2026-10-12')).filter((e) => e.synced).map((e) => e.uid)).toEqual([first])
 		expect((await store.day('2026-10-12')).timelogStatus).toBe('pending')
+	})
+})
+
+describe('Mark as done waits for the rows to leave', () => {
+	it('should refuse before anything was copied, pushed or opened', async () => {
+		at('2026-10-12T19:00:00')
+		await cmd.addManualEntry({ date: '2026-10-12', from: '09:00', to: '10:00', text: 'Webhook retry fix', jobId: 'JOB' })
+		await expect(cmd.markDayDone('2026-10-12')).rejects.toThrow('Copy the rows or open Zoho first')
+		expect((await store.day('2026-10-12')).timelogStatus).not.toBe('pushed')
+		expect((await store.entries('2026-10-12')).some((e) => e.synced)).toBe(false)
+	})
+
+	it('should allow it once the rows were copied, and remember that across a reload', async () => {
+		at('2026-10-12T19:00:00')
+		await cmd.addManualEntry({ date: '2026-10-12', from: '09:00', to: '10:00', text: 'Webhook retry fix', jobId: 'JOB' })
+		await cmd.noteHandoff('2026-10-12', 'copy-all')
+		// A reload reads the day back from the store.
+		expect((await cmd.review('2026-10-12')).day.handedOff).toMatchObject({ how: 'copy-all' })
+		await cmd.markDayDone('2026-10-12')
+		expect((await store.day('2026-10-12')).timelogStatus).toBe('pushed')
+	})
+
+	it('should remember per day: another day is still locked', async () => {
+		at('2026-10-13T19:00:00')
+		await cmd.noteHandoff('2026-10-12', 'open-zoho')
+		await expect(cmd.markDayDone('2026-10-13')).rejects.toThrow('Copy the rows or open Zoho first')
+	})
+
+	it('should let you mark it anyway, and record that you did', async () => {
+		at('2026-10-12T19:00:00')
+		await cmd.markDayDone('2026-10-12', true)
+		expect(await store.day('2026-10-12')).toMatchObject({ timelogStatus: 'pushed', handedOff: { how: 'anyway' } })
+	})
+
+	it('should count a push that Zoho took', async () => {
+		at('2026-10-12T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		await cmd.pushDay('2026-10-12', [{ jobId: 'JOB', minutes: 60, description: 'x' }])
+		expect((await store.day('2026-10-12')).handedOff).toMatchObject({ how: 'push' })
+	})
+})
+
+describe('a row without a job holds back only itself', () => {
+	const SAVE_CURL = `curl --url 'https://people.zoho.in/logiciel/addUpdateRecord.zp' -H 'Content-Type: application/x-www-form-urlencoded; charset=UTF-8' --data-raw 'Work_Item=x&Date=12-10-2026&zp_tableName=P_Timesheet&conreqcsr=T&zp_formId=FORM&zp_mode=addRecord&JobId=JOB&Project=PROJ&Billable_Status=0&User_Name=EREC&timelogtype=0&loggedHrs=00%3A30&Description=&isDraft=false'`
+
+	/** Two entries on a job and one with none, as Review builds them. */
+	const day = async () => {
+		await cmd.addManualEntry({ date: '2026-10-12', from: '09:00', to: '10:00', text: 'Webhook retry fix', jobId: 'JOB' })
+		await cmd.addManualEntry({ date: '2026-10-12', from: '10:00', to: '11:00', text: 'Review the Garud PR', jobId: 'JOB' })
+		await cmd.addManualEntry({ date: '2026-10-12', from: '11:00', to: '12:00', text: 'Something with no job yet' })
+		const entries = await store.entries('2026-10-12')
+		const rows = splitRows(entries, [], 0)
+		return { entries, rows, uids: entries.map((e) => e.uid) }
+	}
+
+	it('should push the ready rows, keep the job-less one pending, and say so', async () => {
+		at('2026-10-12T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		const { entries, rows, uids } = await day()
+		expect(rows.map((r) => !!r.jobId)).toEqual([true, false])
+
+		const r = await cmd.pushDay('2026-10-12', rows, uids)
+		expect(r).toMatchObject({ status: 'pushed', done: [0], held: [{ index: 1, reason: 'needs a job' }] })
+		expect(r.message).toBe('Pushed 1, held back 1: row 2 needs a job.')
+		expect(zoho.logged).toHaveLength(1)
+		const after = await store.entries('2026-10-12')
+		expect(after.filter((e) => !e.synced).map((e) => e.uid)).toEqual([entries[2].uid])
+		expect((await store.day('2026-10-12')).timelogStatus).toBe('pending')
+	})
+
+	it('should send nothing and name every reason when no row is ready', async () => {
+		at('2026-10-12T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		await expect(
+			cmd.pushDay('2026-10-12', [
+				{ minutes: 60, description: 'a' },
+				{ jobId: 'JOB', minutes: 0, description: 'b' },
+			]),
+		).rejects.toThrow('Nothing pushed — held back 2: row 1 needs a job; row 2 has no time on it')
+		expect(zoho.logged).toHaveLength(0)
+		expect((await store.entries('2026-10-12')).some((e) => e.synced)).toBe(false)
+	})
+
+	it('should do the same on the page route: mold the ready rows, leave the held entries unsent', async () => {
+		at('2026-10-12T19:00:00')
+		await store.saveSettings({ zohoMode: 'timelogs' })
+		await cmd.addCurl(SAVE_CURL)
+		const { entries, rows, uids } = await day()
+		const r = await cmd.pushDay('2026-10-12', rows, uids)
+		expect(r).toMatchObject({ status: 'pushing', held: [{ index: 1 }] })
+		expect(r.message).toContain('Held back 1: row 2 needs a job.')
+		const task = await cmd.writeTask()
+		expect(task!.days[0].bodies).toHaveLength(1)
+		expect(task!.days[0].uids).toEqual([entries[0].uid, entries[1].uid])
+
+		await cmd.reportTimelogs({ date: '2026-10-12', results: [{ ok: true, status: 200, body: 'ok' }], uids: task!.days[0].uids })
+		expect((await store.entries('2026-10-12')).filter((e) => !e.synced).map((e) => e.uid)).toEqual([entries[2].uid])
+	})
+
+	it('should refuse on the page route too when every row is held', async () => {
+		at('2026-10-12T19:00:00')
+		await store.saveSettings({ zohoMode: 'timelogs' })
+		await cmd.addCurl(SAVE_CURL)
+		await expect(cmd.pushDay('2026-10-12', [{ minutes: 60, description: 'a' }])).rejects.toThrow('Nothing pushed — held back 1: row 1 needs a job')
+		expect(await cmd.writeTask()).toBeNull()
+	})
+
+	it('should push the rest of the week past a day whose every row is held', async () => {
+		at('2026-10-13T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		await cmd.addManualEntry({ date: '2026-10-12', from: '09:00', to: '10:00', text: 'Something with no job yet' })
+		await cmd.addManualEntry({ date: '2026-10-13', from: '09:00', to: '10:00', text: 'Webhook retry fix', jobId: 'JOB' })
+		const w = await cmd.pushWeek('2026-10-13')
+		expect(w.days).toEqual([
+			{ date: '2026-10-12', status: 'failed', message: expect.stringContaining('row 1 needs a job') },
+			{ date: '2026-10-13', status: 'pushed' },
+		])
+		expect(zoho.logged).toHaveLength(1)
 	})
 })
 
@@ -4730,5 +4926,272 @@ describe('a page that names a ticket you have not saved', () => {
 		const w = await cmd.saveWorkspace({ name: 'PAY-3110 lightstream', tabs: [{ title: 'PR', url: 'https://x.test/1' }] })
 		const got = await cmd.pageTicketOffer()
 		expect(got?.recent.map((r) => r.id)).not.toContain(w.id)
+	})
+})
+
+describe('pushing the whole week', () => {
+	const SAVE_CURL = `curl --url 'https://people.zoho.in/logiciel/addUpdateRecord.zp' -H 'Content-Type: application/x-www-form-urlencoded; charset=UTF-8' --data-raw 'Work_Item=x&Date=12-10-2026&zp_tableName=P_Timesheet&conreqcsr=T&zp_formId=FORM&zp_mode=addRecord&JobId=JOB&Project=PROJ&Billable_Status=0&User_Name=EREC&timelogtype=0&loggedHrs=00%3A30&Description=&isDraft=false'`
+
+	/** Monday 3h, Tuesday 8h, Wednesday nothing — a week with a hole in it. */
+	const threeDays = async () => {
+		await cmd.addManualEntry({ date: '2026-10-12', from: '09:00', to: '12:00', text: 'Work on PAY-3092', jobId: 'JOB' })
+		await cmd.addManualEntry({ date: '2026-10-13', from: '09:00', to: '17:00', text: 'Review the Garud PR', jobId: 'JOB' })
+	}
+
+	it('should arm one write carrying every day still waiting', async () => {
+		at('2026-10-14T19:00:00')
+		await store.saveSettings({ zohoMode: 'timelogs' })
+		await cmd.addCurl(SAVE_CURL)
+		await threeDays()
+
+		expect(await cmd.pushWeek()).toMatchObject({ from: '2026-10-12', to: '2026-10-14', status: 'pushing' })
+		expect(ui.writes).toBe(1) // one trip, not one per day
+		const task = await cmd.writeTask()
+		expect(task!.days.map((d) => d.date)).toEqual(['2026-10-12', '2026-10-13'])
+		// One task of three hours stays one row — the cap packs tasks, it never
+		// cuts one in half and repeats its description.
+		expect(task!.days[0].bodies.map((b) => new URLSearchParams(b).get('loggedHrs'))).toEqual(['03:00'])
+		expect(new URLSearchParams(task!.days[1].bodies[0]).get('Date')).toBe('13-10-2026')
+
+		// The writer reports day by day, so each is marked as Zoho answers for it.
+		for (const d of task!.days) await cmd.reportTimelogs({ date: d.date, results: d.bodies.map(() => ({ ok: true, status: 200, body: 'ok' })), uids: d.uids })
+		expect((await store.day('2026-10-12')).timelogStatus).toBe('pushed')
+		expect((await store.day('2026-10-13')).timelogStatus).toBe('pushed')
+	})
+
+	it('should push every waiting day through the API, and say so day by day', async () => {
+		at('2026-10-14T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		await threeDays()
+
+		const r = await cmd.pushWeek()
+		expect(r.status).toBe('pushed')
+		expect(r.days.map((d) => d.date)).toEqual(['2026-10-12', '2026-10-13'])
+		expect(zoho.logged).toHaveLength(2) // one task each day, so one row each
+		expect(await cmd.pushWeek()).toMatchObject({ status: 'nothing' })
+	})
+
+	it('should pack an eight-hour day into four two-hour rows', async () => {
+		at('2026-10-14T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		// Eight one-hour entries, four tasks — what the hourly box actually collects.
+		for (const [from, to, text] of [
+			['09:00', '10:00', 'Traced the export paging bug'],
+			['10:00', '11:00', 'Traced the export paging bug'],
+			['11:00', '12:00', 'Wrote the failing test'],
+			['12:00', '13:00', 'Wrote the failing test'],
+			['14:00', '15:00', 'Fixed the header guard'],
+			['15:00', '16:00', 'Fixed the header guard'],
+			['16:00', '17:00', 'Answered the review'],
+			['17:00', '18:00', 'Answered the review'],
+		])
+			await cmd.addManualEntry({ date: '2026-10-13', from, to, text, jobId: 'JOB' })
+
+		expect(await cmd.pushWeek()).toMatchObject({ status: 'pushed' })
+		const sent = zoho.logged as { minutes: number; description: string }[]
+		expect(sent.map((l) => l.minutes)).toEqual([120, 120, 120, 120])
+		// Each row says what happened in it, not a copy of the whole day.
+		expect(sent.map((l) => l.description)).toEqual(['Traced the export paging bug', 'Wrote the failing test', 'Fixed the header guard', 'Answered the review'])
+	})
+
+	it('should leave a single long task as one row, over the cap', async () => {
+		at('2026-10-14T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		await cmd.addManualEntry({ date: '2026-10-13', from: '09:00', to: '17:00', text: 'One long block', jobId: 'JOB' })
+
+		expect(await cmd.pushWeek()).toMatchObject({ status: 'pushed' })
+		// Four rows reading "One long block" would say nothing four times.
+		expect((zoho.logged as { minutes: number }[]).map((l) => l.minutes)).toEqual([480])
+	})
+	it('should push the week of the day asked for, not of today', async () => {
+		// Monday the 19th: the week still owed is the one that ended on Friday.
+		at('2026-10-19T11:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		await cmd.addManualEntry({ date: '2026-10-15', from: '09:00', to: '11:00', text: 'Last week, still unsent', jobId: 'JOB' })
+
+		expect(await cmd.weekSheet('2026-10-16')).toMatchObject({ from: '2026-10-12', to: '2026-10-16' })
+		const r = await cmd.pushWeek('2026-10-16')
+		expect(r).toMatchObject({ from: '2026-10-12', to: '2026-10-16', status: 'pushed' })
+		expect(r.days.map((d) => d.date)).toEqual(['2026-10-15'])
+		// Asking for this week finds nothing: the rows are not in it.
+		expect(await cmd.pushWeek()).toMatchObject({ status: 'nothing' })
+	})
+
+	it('should push everything waiting, across weeks, in one go', async () => {
+		// A month logged and none of it sent: the state after a catch-up.
+		at('2026-10-19T11:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		for (const date of ['2026-10-01', '2026-10-08', '2026-10-15', '2026-10-19'])
+			await cmd.addManualEntry({ date, from: '09:00', to: '11:00', text: `Work on ${date}`, jobId: 'JOB' })
+
+		expect(await cmd.waitingDays()).toEqual(['2026-10-01', '2026-10-08', '2026-10-15', '2026-10-19'])
+		const r = await cmd.pushPending()
+		expect(r).toMatchObject({ from: '2026-10-01', to: '2026-10-19', status: 'pushed' })
+		expect(r.days.map((d) => d.date)).toEqual(['2026-10-01', '2026-10-08', '2026-10-15', '2026-10-19'])
+		// Nothing is left, and asking again says so rather than sending twice.
+		expect(await cmd.waitingDays()).toEqual([])
+		expect(await cmd.pushPending()).toMatchObject({ status: 'nothing' })
+	})
+
+	it('should not reach past its lookback, so old rows are never sent by surprise', async () => {
+		at('2026-10-19T11:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs' })
+		await cmd.addManualEntry({ date: '2026-08-04', from: '09:00', to: '11:00', text: 'Two months ago', jobId: 'JOB' })
+
+		expect(await cmd.waitingDays(6)).toEqual([])
+		expect(await cmd.pushPending(6)).toMatchObject({ status: 'nothing' })
+		// It is reachable, but only by asking for that far back.
+		expect(await cmd.waitingDays(12)).toEqual(['2026-08-04'])
+	})
+
+	it('should send the day as one row when the cap is turned off', async () => {
+		at('2026-10-14T19:00:00')
+		zoho.auth = true
+		await store.saveSettings({ email: 'me@example.com', zohoMode: 'timelogs', rowMaxHours: 0 })
+		await cmd.addManualEntry({ date: '2026-10-13', from: '09:00', to: '17:00', text: 'One long block', jobId: 'JOB' })
+
+		expect(await cmd.pushWeek()).toMatchObject({ status: 'pushed' })
+		expect(zoho.logged).toHaveLength(1)
+		expect((zoho.logged as { minutes: number }[])[0].minutes).toBe(480)
+	})
+
+	it('should say which days are still under a full one, so they can be filled again', async () => {
+		at('2026-10-14T19:00:00')
+		await threeDays()
+
+		const sheet = await cmd.weekSheet()
+		expect(sheet.days.map((d) => d.loggedMinutes)).toEqual([180, 480, 0])
+		expect(sheet.short.map((d) => [d.date, d.shortMinutes])).toEqual([
+			['2026-10-12', 300],
+			['2026-10-14', 480],
+		])
+		expect(sheet.line).toBe('11h logged of 24h — 2 days short by 13h')
+		expect(sheet.remaining).toEqual(['2026-10-12', '2026-10-13'])
+	})
+})
+
+describe('the moments outside the loop (core/engage)', () => {
+	const work = (date: string, minutes = 60) =>
+		store.addEntry({ date, slotStart: parseIst(`${date}T10:00:00`), slotEnd: parseIst(`${date}T10:00:00`) + minutes * 60_000, text: 'Retry fix', minutes, kind: 'work' })
+	// Nothing owed on screen: the review ask waits behind any card.
+	const calm = () => store.updateRuntime((r) => void (r.pending = null))
+	const used = (days: string[]) => store.updateRuntime((r) => void (r.use = { ...r.use, days }))
+
+	it('says nothing on a fresh install before anything is written', async () => {
+		at('2026-10-12T10:30:00')
+		await engine.tick()
+		expect(await cmd.engagement(true)).toBeNull()
+	})
+
+	it('shows the first-value card after the first entry, once', async () => {
+		at('2026-10-12T11:05:00')
+		await engine.tick()
+		await work('2026-10-12')
+		const m = await cmd.engagement()
+		expect(m).toMatchObject({ kind: 'first' })
+		expect(m!.text).toContain('1 entry (1h)')
+		await cmd.answerEngagement('first')
+		expect(await cmd.engagement()).toBeNull()
+	})
+
+	it('never shows the first-value card when switched off', async () => {
+		at('2026-10-12T11:05:00')
+		await engine.tick()
+		await cmd.saveSettings({ firstValueNote: false })
+		await work('2026-10-12')
+		expect(await cmd.engagement()).toBeNull()
+	})
+
+	it('welcomes you back after three working days away, with what is waiting, once that day', async () => {
+		await used(['2026-10-08', '2026-10-09']) // Thu, Fri
+		await work('2026-10-09')
+		await store.updateRuntime((r) => void (r.use = { ...r.use, firstSeen: true }))
+		at('2026-10-15T09:30:00') // Thu: Mon, Tue, Wed away
+		await engine.tick()
+		const m = await cmd.engagement()
+		expect(m).toMatchObject({ kind: 'back' })
+		expect(m!.text).toContain('3 working days')
+		expect(m!.text).toContain('3 of them have nothing written down')
+		// No notification for it, ever.
+		expect(ui.notes.some((n) => /back|welcome|rate|first/.test(n))).toBe(false)
+		await cmd.answerEngagement('back')
+		expect((await cmd.engagement())?.kind).not.toBe('back')
+	})
+
+	it('does not welcome you back after a weekend', async () => {
+		await used(['2026-10-09'])
+		await store.updateRuntime((r) => void (r.use = { ...r.use, firstSeen: true }))
+		at('2026-10-12T09:30:00')
+		await engine.tick()
+		expect(await cmd.engagement()).toBeNull()
+	})
+
+	it('asks for a review only from the Store, after a week with five good days, and "Not now" twice is never', async () => {
+		const days = ['2026-10-01', '2026-10-02', '2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09']
+		await used(days)
+		for (const d of days.slice(0, 5)) await work(d)
+		await store.updateRuntime((r) => void (r.use = { ...r.use, firstSeen: true }))
+		at('2026-10-12T12:00:00')
+		await engine.tick()
+		await calm()
+		expect(await cmd.engagement(false)).toBeNull() // unpacked: no Store page
+		expect(await cmd.engagement(true)).toMatchObject({ kind: 'rate' })
+
+		await cmd.answerEngagement('rate', 'later')
+		expect(await cmd.engagement(true)).toBeNull()
+		at('2026-11-20T12:00:00') // 39 days on
+		await engine.tick()
+		await calm()
+		await cmd.answerEngagement('back') // away a month: welcome back comes first
+		expect(await cmd.engagement(true)).toMatchObject({ kind: 'rate' })
+		await cmd.answerEngagement('rate', 'later')
+		at('2027-03-01T12:00:00')
+		await engine.tick()
+		await calm()
+		expect((await cmd.engagement(true))?.kind).not.toBe('rate')
+	})
+
+	it('never asks again once rated', async () => {
+		const days = ['2026-10-01', '2026-10-02', '2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09']
+		await used(days)
+		for (const d of days) await work(d)
+		await store.updateRuntime((r) => void (r.use = { ...r.use, firstSeen: true }))
+		at('2026-10-12T12:00:00')
+		await engine.tick()
+		await calm()
+		await cmd.answerEngagement('rate', 'rated')
+		expect(await cmd.engagement(true)).toBeNull()
+	})
+
+	it('the Friday note has an off switch', async () => {
+		at('2026-10-16T09:00:00')
+		await cmd.saveSettings({ workDays: [1, 2, 3, 4, 5], shiftEnd: '19:00', weekReview: false })
+		await cmd.confirmAttendance('in')
+		at('2026-10-16T18:30:00')
+		await engine.tick()
+		expect(ui.notes).not.toContain('weekreview')
+	})
+})
+
+describe('one set of numbers for the day', () => {
+	it('should give every surface the same total and the same half-day target', async () => {
+		at('2026-10-12T09:00:00')
+		await cmd.confirmAttendance('in')
+		await store.updateDay('2026-10-12', { offKind: 'half' })
+		await cmd.addManualEntry({ date: '2026-10-12', from: '09:00', to: '10:30', text: 'Webhook retries' })
+		at('2026-10-12T11:00:00')
+
+		const [state, pulse, card, review, week, hours] = await Promise.all([cmd.state(), cmd.pulse(), cmd.promptContext(true), cmd.review('2026-10-12'), cmd.weekSheet('2026-10-12'), cmd.hours('week')])
+		const targets = [state.totals.target, pulse.target, card.targetToday, week.days[0].targetMinutes, hours.days.at(-1)!.expectedMinutes]
+		const logged = [state.totals.logged, pulse.logged, card.loggedToday, review.loggedMinutes, week.days[0].loggedMinutes, hours.days.at(-1)!.loggedMinutes]
+		expect(new Set(targets)).toEqual(new Set([240]))
+		expect(new Set(logged)).toEqual(new Set([90]))
+		expect(state.totals.fullAt).toBe(parseIst('2026-10-12T13:00:00'))
 	})
 })

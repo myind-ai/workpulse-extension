@@ -95,10 +95,11 @@ async function refreshCatalog(catalog: { projects?: SeenRequest; jobs?: SeenRequ
 	// Older portals answer per project, so fall back to walking the list.
 	if (!projectsReq) return void (all.length && (await call('reportCatalog', all)))
 	const projects = readProjects(await send(projectsReq, projectsReq.body, date))
-	const out: { id: string; name: string; project: string }[] = []
+	const out: { id: string; name: string; project: string; projectId?: string }[] = []
 	for (const project of projects.slice(0, PROJECT_LIMIT)) {
 		const reply = await send(jobsReq, withProject(jobsReq.body, project.id), date)
-		for (const job of readJobs(reply)) out.push({ id: job.id, name: job.name, project: project.name })
+		// Asked per project, so the id is the one we asked with.
+		for (const job of readJobs(reply)) out.push({ id: job.id, name: job.name, project: project.name, projectId: project.id })
 	}
 	if (out.length) await call('reportCatalog', out)
 	else if (all.length) await call('reportCatalog', all)

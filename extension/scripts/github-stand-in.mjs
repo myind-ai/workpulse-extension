@@ -99,7 +99,8 @@ export async function launch({ github, guard, jira = true, profilePrefix = 'work
 	const profile = mkdtempSync(join(tmpdir(), profilePrefix))
 	const ctx = await chromium.launchPersistentContext(profile, {
 		headless: true,
-		channel: 'chromium',
+		// CHROME_PATH runs against a Chromium already on disk, as demo.mjs does.
+		...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chromium' }),
 		viewport: { width: 1280, height: 900 },
 		serviceWorkers: 'allow',
 		args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],

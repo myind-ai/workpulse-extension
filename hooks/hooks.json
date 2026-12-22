@@ -6,7 +6,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/cli/wp-brain.mjs\" hook --plugin 2>/dev/null || true",
-            "statusMessage": "WorkPulse Brain brief…"
+            "statusMessage": "WorkPulse Brain brief\u2026"
           }
         ]
       },
@@ -35,6 +35,15 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/cli/memory-hook.mjs\" stop --plugin 2>/dev/null || true",
             "timeout": 15
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/cli/wp-brain.mjs\" auto-log --plugin 2>/dev/null || true",
+            "timeout": 20
           }
         ]
       }

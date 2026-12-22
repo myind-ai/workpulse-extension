@@ -1,24 +1,28 @@
 // What Claude Code (or any other device) recorded about this ticket, on the
 // ticket: what was asked, what was done, the root cause, the mistakes. The
 // entries live in the bridge; this only shows the ones whose key matches the
-// ticket's name, and links to the Brain for the rest.
+// ticket (its name, else the tracker link saved in it), and links to the Brain
+// for the rest. From here a request about the ticket goes to Claude Code's
+// inbox, and its state (waiting / picked up) shows under it.
 //
 // Checked before writing: TicketLearnings (local learnings, saved here — a
 // different store, kept separate so a backup never mixes in the CLI's files)
-// and BrainView's EntryCard, which this reuses to draw each entry.
+// and BrainView's EntryCard, Ask and SentAsks, which this reuses.
 
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { filter } from '@/core/bridge'
 import { enabled } from '@/core/features'
-import { ticketKey } from '@/core/links'
+import { spaceTicketKey } from '@/core/links'
 import { call } from '@/lib/rpc'
 import { useLive } from '@/ui/hooks'
 
-import { EntryCard } from './BrainView'
+import { Ask, EntryCard, SentAsks } from './BrainView'
 
-export function TicketBrain({ name }: { name: string }) {
-	const key = ticketKey(name)
+export function TicketBrain({ space }: { space: { name: string; tabs?: { url: string; title?: string }[] } }) {
+	// The key in the name, else the tracker link saved in the ticket: Claude Code writes by key.
+	const key = spaceTicketKey(space)
+	const [asking, setAsking] = useState(false)
 	const on = enabled('BRAIN') && enabled('BRIDGE_SYNC') && !!key
 	const { data } = useLive(() => (on ? call('bridge') : Promise.resolve(null)), [on])
 	const entries = useMemo(() => (data && key ? filter(data.entries, { ticket: key }) : []), [data, key])
@@ -29,10 +33,17 @@ export function TicketBrain({ name }: { name: string }) {
 		<section className="wp-card wp-stack-sm">
 			<div className="wp-between">
 				<span className="wp-eyebrow">From Claude Code and the Brain</span>
-				<a className="wp-link wp-small" href={`#/brain/${key}`}>
-					Open {key} in the Brain →
-				</a>
+				<span className="wp-row wp-small">
+					<button className="wp-action" onClick={() => setAsking(true)}>
+						Ask Claude Code about {key}
+					</button>
+					<a className="wp-link" href={`#/brain/${key}`}>
+						Open {key} in the Brain →
+					</a>
+				</span>
 			</div>
+			{asking && key && <Ask ticket={key} onDone={() => setAsking(false)} />}
+			<SentAsks asks={data.asks ?? []} ticket={key ?? undefined} />
 			{!entries.length ? (
 				<span className="wp-muted wp-small">
 					Nothing recorded for {key} yet. The <code>workpulse-brain</code> skill writes what was asked, done and learned at the end of a session.

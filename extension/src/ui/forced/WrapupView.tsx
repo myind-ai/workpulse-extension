@@ -9,7 +9,9 @@ import { fmtMinutes, istTime, prettyDate } from '@/core/time'
 import { call } from '@/lib/rpc'
 import { Art } from '@/ui/Art'
 import { Brand } from '@/ui/Brand'
+import { ConfirmButton } from '@/ui/Confirm'
 import { DayStrip } from '@/ui/DayBar'
+import { markDoneGate } from '@/core/mark-done'
 import { Busy } from '@/ui/Busy'
 import { useAction, useLive } from '@/ui/hooks'
 
@@ -260,14 +262,22 @@ export function WrapupView({ ctx }: { ctx: { date: string; loggedMinutes: number
 			    this the only way to put the card down was to let it ask again
 			    tomorrow. */}
 			<div className="wp-row-wrap wp-small">
-				<button
-					className="wp-btn wp-btn-sm"
-					disabled={busy}
-					title="You filled the timesheet in Zoho yourself"
-					onClick={() => run(() => call('markDone', ctx.date))}
-				>
-					I've already sent the timesheet
-				</button>
+				{/* The same gate as Review: with nothing copied or pushed, it asks once. */}
+				{markDoneGate(today?.day.handedOff).ok ? (
+					<button className="wp-btn wp-btn-sm" disabled={busy} title="You filled the timesheet in Zoho yourself" onClick={() => run(() => call('markDayDone', ctx.date))}>
+						I've already sent the timesheet
+					</button>
+				) : (
+					<ConfirmButton
+						className="wp-btn wp-btn-sm"
+						label="I've already sent the timesheet"
+						question="Nothing was copied or pushed from here today. Mark it as sent anyway?"
+						confirmLabel="Yes, it is sent"
+						danger={false}
+						disabled={busy}
+						onConfirm={() => run(() => call('markDayDone', ctx.date, true))}
+					/>
+				)}
 				<span className="wp-muted">Marks today as logged here too, and closes this.</span>
 			</div>
 

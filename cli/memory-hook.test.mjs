@@ -350,7 +350,14 @@ test('hooks.json runs it on three events, swallowing a missing node, and UserPro
 	}
 	assert.deepEqual(commands('UserPromptSubmit'), ['node "${CLAUDE_PLUGIN_ROOT}/cli/wp-brain.mjs" recall --plugin 2>/dev/null || true'])
 	assert.equal(commands('SessionStart').filter((c) => c.includes('wp-brain.mjs')).length, 1, 'the brief stays')
-	assert.equal(commands('Stop').filter((c) => c.includes('wp-brain.mjs')).length, 1, 'the stop check stays')
+	// Named rather than counted: Stop carries both the stop check and the
+	// auto-log that puts Claude's own intervals on the timesheet.
+	assert.deepEqual(
+		commands('Stop')
+			.filter((c) => c.includes('wp-brain.mjs'))
+			.map((c) => c.split('wp-brain.mjs" ')[1]?.split(' ')[0]),
+		['stop-check', 'auto-log'],
+	)
 })
 
 test('settings hooks are quoted, replaced on a re-run, and leave the others alone', () => {

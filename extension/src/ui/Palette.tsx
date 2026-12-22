@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Hit } from '@/core/find'
 import { KIND_LABEL } from '@/core/find'
 import { canSubmit, footerFor, MODES, modeFor, nextMode, type Mode } from '@/core/palette'
-import { findSections, type Section } from '@/core/sections'
+import { findSections, sectionsFor, type Section } from '@/core/sections'
 import { fmtMinutes } from '@/core/time'
 import { isDismissKey } from '@/ui/palette-open'
 import { call } from '@/lib/rpc'
@@ -21,9 +21,11 @@ const stamp = (d: Date, hours: number) =>
 const todayAt = (h: number) => stamp(new Date(), h)
 const tomorrowAt = (h: number) => stamp(new Date(Date.now() + 86_400_000), h)
 
-export function Palette({ onClose, page: given }: { onClose: () => void; page?: { title: string; url: string } }) {
+export function Palette({ onClose, page: given, start = 'go' }: { onClose: () => void; page?: { title: string; url: string }; start?: Mode }) {
 	const [raw, setRaw] = useState('')
-	const [mode, setMode] = useState<Mode>('go')
+	const [noZoho, setNoZoho] = useState(false)
+	useEffect(() => void call('getSettings').then((r) => setNoZoho(r.settings.noZoho), () => undefined), [])
+	const [mode, setMode] = useState<Mode>(start)
 	const [at, setAt] = useState(0)
 	const [busy, setBusy] = useState(false)
 	const [said, setSaid] = useState('')
@@ -145,8 +147,11 @@ export function Palette({ onClose, page: given }: { onClose: () => void; page?: 
 		if (mode === 'log') {
 			void call('promptContext', true).then((c) => {
 				setSlot({ label: c.label, minutes: c.minutes, total: c.totalMinutes, jobId: c.defaultJobId, jobs: c.jobs.map((j) => ({ id: j.id, name: j.name })) })
-				setMins((m) => m ?? c.minutes)
-				setJobId((j) => j || c.defaultJobId || '')
+				// The hourly card may have been left half written: same slot, same words.
+				const d = c.draft
+				setMins((m) => m ?? d?.minutes ?? c.minutes)
+				setJobId((j) => j || d?.jobId || c.defaultJobId || '')
+				if (d?.text) setRaw((r) => r || d.text)
 			})
 			return
 		}
@@ -158,7 +163,7 @@ export function Palette({ onClose, page: given }: { onClose: () => void; page?: 
 		}
 	}, [mode, text])
 
-	const sections = mode === 'go' ? findSections(text).slice(0, 5) : []
+	const sections = mode === 'go' ? findSections(text, sectionsFor(noZoho)).slice(0, 5) : []
 	const picks: { key: string; title: string; detail: string; run: () => void | Promise<unknown> }[] = useMemo(() => {
 		if (mode === 'go') {
 			return [
@@ -231,6 +236,7 @@ export function Palette({ onClose, page: given }: { onClose: () => void; page?: 
 			if (mode === 'log') {
 				const ctx = await call('promptContext', true)
 				const minutes = Math.min(mins ?? ctx.minutes, Math.max(ctx.totalMinutes, 1))
+				// saveEntry clears the hourly card's draft for this slot, so it is not asked twice.
 				await call('saveEntry', { slotStart: ctx.slotStart, slotEnd: ctx.slotEnd, text: body, jobId: jobId || ctx.defaultJobId || undefined, minutes })
 				setSaid(`Logged ${fmtMinutes(minutes)} against ${ctx.label}`)
 			} else if (mode === 'learn') {

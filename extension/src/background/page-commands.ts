@@ -8,14 +8,15 @@
 // is the fallback for when an endpoint moves.
 
 import { parseCurl } from '@/core/curl'
+import { heldList, pushLine, splitReady, type HeldRow } from '@/core/push-ready'
 import { blank } from '@/core/rules'
-import { istDate, MIN } from '@/core/time'
+import { istDate, MIN, prettyDate } from '@/core/time'
 import type { Day } from '@/core/types'
 import { classifyRequest, punchUrl, timeOn, timesheetBody, usable, writeLooking, type PageAttendance } from '@/core/zoho-page'
 import { allowed } from '@/core/zoho-parse'
 import type { ReadSource, SeenRequest } from '@/lib/store'
 
-import type { PushResult } from './review-commands'
+import type { DayPlan, Plan, PushResult, WeekPush } from './review-commands'
 import { SetupCommands } from './setup-commands'
 
 /** What the injected reader asks for before it does anything. */
@@ -29,6 +30,13 @@ export interface PageTask {
 	catalog?: { projects?: SeenRequest; jobs?: SeenRequest }
 }
 
+/** What the injected writer is handed: whole days, so a week goes in one trip. */
+export interface WriteTask {
+	url: string
+	contentType?: string
+	days: { date: string; uids: string[]; bodies: string[] }[]
+}
+
 const CSRF = /csrf|csr$/i
 /** Just enough of a row to tell whether a captured call is a timesheet save. */
 const SAMPLE_ROW = { date: '2026-01-01', minutes: 0, workItem: '', description: '' }
@@ -36,7 +44,7 @@ const SAMPLE_ROW = { date: '2026-01-01', minutes: 0, workItem: '', description: 
 export class PageCommands extends SetupCommands {
 	/** Armed by your click, handed to the injected script once, then cleared. */
 	private armedPunch: { url: string; checkIn: boolean } | null = null
-	private armedWrite: { url: string; contentType?: string; bodies: string[]; date: string; uids: string[] } | null = null
+	private armedWrite: WriteTask | null = null
 
 	async pageState() {
 		const p = await this.store.pageSource()
@@ -162,7 +170,7 @@ export class PageCommands extends SetupCommands {
 	}
 
 	/** Projects and their tasks, as the hourly prompt's dropdown. */
-	async reportCatalog(jobs: { id: string; name: string; project: string }[]): Promise<void> {
+	async reportCatalog(jobs: { id: string; name: string; project: string; projectId?: string }[]): Promise<void> {
 		if (!jobs.length) return
 		await this.store.saveJobs(jobs, this.now())
 		this.env.ui.changed()
@@ -188,41 +196,122 @@ export class PageCommands extends SetupCommands {
 	 * your click in Review. Each row is molded from your captured save, so the
 	 * org's ids stay exactly as Zoho wrote them.
 	 */
-	async pushDay(date: string, rows: { jobId?: string; minutes: number; description: string; workItem?: string; from?: number; to?: number }[], uids: string[] = []) {
+	async pushDay(date: string, rows: { jobId?: string; minutes: number; description: string; workItem?: string; from?: number; to?: number; uids?: string[] }[], uids: string[] = []) {
 		const rt = await this.store.runtime()
 		const apiUsable = !rt.roleBlocked && (await this.zoho.hasAuth())
 		if (!apiUsable) return this.pushDayViaPage(date, rows, uids)
 		return super.pushDay(date, rows, uids)
 	}
 
-	async pushDayViaPage(date: string, rows: { jobId?: string; minutes: number; description: string; workItem?: string }[], uids: string[] = []): Promise<PushResult> {
+	/**
+	 * Any multi-day push, by whichever route works. One armed write for the
+	 * whole plan: there is a single slot for the injected writer, so arming a
+	 * second day before the first was collected would throw the first away.
+	 */
+	protected async pushPlan(plan: Plan): Promise<WeekPush> {
+		const rt = await this.store.runtime()
+		const apiUsable = !rt.roleBlocked && (await this.zoho.hasAuth())
+		if (apiUsable) return super.pushPlan(plan)
+		await this.canWrite()
+		const head = { from: plan.from, to: plan.to }
+		if (!plan.days.length) return { ...head, status: 'nothing', message: plan.nothing, days: [] }
+		const template = await this.writeTemplate()
+		const projects = await this.projectIds()
+		const molded = await Promise.all(plan.days.map(async (d) => this.moldDay(template, d, projects, await this.joblessUids(d.date, d.uids))))
+		const ready = molded.flatMap((m) => (m.day ? [m.day] : []))
+		const lines = molded.map((m) => m.line).filter(Boolean)
+		if (!ready.length) throw new Error(lines.join(' '))
+		const armed = await this.armWrite(template, ready)
+		return {
+			...head,
+			status: 'pushing',
+			message: [armed.message, ...lines].join(' '),
+			days: plan.days.map((d, i) => (molded[i].day ? { date: d.date, status: 'pushing' as const, message: molded[i].line || undefined } : { date: d.date, status: 'failed' as const, message: molded[i].line })),
+		}
+	}
+
+	async pushDayViaPage(date: string, rows: { jobId?: string; minutes: number; description: string; workItem?: string; uids?: string[] }[], uids: string[] = []): Promise<PushResult> {
+		await this.canWrite()
+		const template = await this.writeTemplate()
+		const m = this.moldDay(template, { date, rows, uids }, await this.projectIds(), await this.joblessUids(date, uids))
+		if (!m.day) throw new Error(pushLine(0, m.held))
+		const armed = await this.armWrite(template, [m.day])
+		return m.held.length ? { ...armed, held: m.held, message: `${armed.message} Held back ${m.held.length}: ${heldList(m.held)}.` } : armed
+	}
+
+	/**
+	 * The whole week in one armed write. It cannot be a loop over the day push:
+	 * there is one slot for the injected writer, so arming a second day before
+	 * the first has been collected throws the first away.
+	 */
+	private async canWrite(): Promise<void> {
 		const s = await this.store.settings()
 		if (!allowed(s.zohoMode, 'timelog')) throw new Error('Pushing needs Time-logs or Full mode.')
+	}
+
+	/** Your own captured save — the only shape WorkPulse is willing to send. */
+	private async writeTemplate(): Promise<SeenRequest & { body: string }> {
 		const template = this.sources((await this.store.pageSource()).seen).write
 		if (!template?.body) {
 			throw new Error(
 				'WorkPulse has no timesheet save to copy yet. Save one row by hand in Zoho, then DevTools → Network → right-click addUpdateRecord.zp → Copy as cURL, and paste it under Connect Zoho → "Paste a call from Zoho".',
 			)
 		}
-		const bad = rows.findIndex((r) => !(r.minutes > 0))
-		if (bad >= 0) throw new Error(`Row ${bad + 1} has no time on it.`)
-		const bodies = rows.map((r) =>
+		return template as SeenRequest & { body: string }
+	}
+
+	/**
+	 * Which project each job belongs to. Zoho's timesheet save sends Project
+	 * beside JobId, and the captured template carries the project of the single
+	 * row you saved by hand: without this every pushed row claims that project,
+	 * whatever job it is against.
+	 */
+	private async projectIds(): Promise<Map<string, string>> {
+		return new Map((await this.store.jobs()).flatMap((j) => (j.projectId ? [[j.id, j.projectId] as [string, string]] : [])))
+	}
+
+	/**
+	 * One day's rows molded from the capture: its ids, your date, hours and notes.
+	 *
+	 * Only the rows that are ready. The template carries the task of the one row
+	 * you saved by hand, so a task-less row sent under it would log the hour
+	 * against the wrong project and say nothing — that row is held back with its
+	 * reason (and its entries stay unsent), while the rest go. `day` is null when
+	 * every row is held.
+	 */
+	private moldDay(
+		template: SeenRequest & { body: string },
+		d: DayPlan,
+		projects: Map<string, string> = new Map(),
+		jobless: Set<string> = new Set(),
+	): { day: WriteTask['days'][number] | null; held: HeldRow[]; line: string } {
+		const split = splitReady(d.rows, d.uids, jobless)
+		// Nothing is "pushed" yet on this route — the page saves it and reports back.
+		const line = !split.held.length ? '' : `${prettyDate(d.date)}: ${split.ready.length ? `held back ${split.held.length}: ${heldList(split.held)}.` : pushLine(0, split.held)}`
+		if (!split.ready.length) return { day: null, held: split.held, line }
+		const bodies = split.ready.map(({ row: r }) =>
 			timesheetBody(template.body, {
-				date,
+				date: d.date,
 				minutes: Math.round(r.minutes),
 				workItem: (r.workItem || r.description).slice(0, 200),
 				description: r.description,
 				jobId: r.jobId,
+				projectId: r.jobId ? projects.get(r.jobId) : undefined,
 			}),
 		)
 		if (bodies.some((b) => b == null)) throw new Error('That captured call is not a timesheet save.')
-		this.armedWrite = { url: template.url, contentType: template.contentType, bodies: bodies as string[], date, uids }
+		return { day: { date: d.date, uids: split.syncUids, bodies: bodies as string[] }, held: split.held, line }
+	}
+
+	private async armWrite(template: SeenRequest, days: WriteTask['days']): Promise<PushResult> {
+		this.armedWrite = { url: template.url, contentType: template.contentType, days }
 		const sent = (await this.env.ui.writeZohoPage?.()) ?? false
 		if (!sent) {
 			this.armedWrite = null
 			throw new Error('Open your Zoho People tab first, then push again.')
 		}
-		return { status: 'pushing' as const, done: [], message: `Saving ${bodies.length} row${bodies.length === 1 ? '' : 's'} in Zoho…` }
+		const n = days.reduce((a, d) => a + d.bodies.length, 0)
+		return { status: 'pushing' as const, done: [], message: `Saving ${n} row${n === 1 ? '' : 's'} in Zoho…` }
 	}
 
 	/** Handed to the injected writer once, then cleared. */
@@ -236,6 +325,8 @@ export class PageCommands extends SetupCommands {
 	async reportTimelogs(r: { date: string; results: { ok: boolean; status: number; body: string }[]; uids?: string[] }): Promise<void> {
 		const done = r.results.filter((x) => x.ok).length
 		await this.store.updatePageSource((p) => void (p.write = { at: this.now(), date: r.date, done, total: r.results.length, failures: r.results.filter((x) => !x.ok).map((x) => x.body || `HTTP ${x.status}`) }))
+		if (done > 0) await this.store.updateDay(r.date, { handedOff: { at: this.now(), how: 'push' } })
+		await this.audit(done === r.results.length && done > 0 ? 'push' : 'push-failed', { date: r.date, detail: `${done} of ${r.results.length} rows` })
 		// All or nothing: a half-written day must not look logged.
 		if (done === r.results.length && done > 0) {
 			if (r.uids?.length) await this.markEntriesSynced(r.date, r.uids)

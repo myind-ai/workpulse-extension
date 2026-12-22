@@ -5,7 +5,7 @@ import { API_ENABLED } from '@/core/features'
 import { promptEvery } from '@/core/reminders'
 import { awayMinutes, awayNote, groupEntries, isWorkDay } from '@/core/rules'
 import { addDays, atIst, fmtMinutes, isHHMM, istDate, istTime, istWeekday, MIN } from '@/core/time'
-import { emptyFlags, type Day, type Entry, type Issue, type Job, type PendingKind, type Settings, type Task } from '@/core/types'
+import { emptyFlags, type Day, type Entry, type Issue, type Job, type PendingKind, type Settings, type Task, type Timer } from '@/core/types'
 import { allowed } from '@/core/zoho-parse'
 import { answerTask, createTask, deleteTask, runningTimer, startTimer, stopTimer, tasksToAsk, updateTask, type NewTask, type RunningTimer } from '@/lib/tasks'
 import { countWater, healthNotes, noteForNext, type HealthNote } from '@/core/health'
@@ -35,7 +35,7 @@ import { firstLine } from '@/core/markdown'
 import { ticketForPage, ticketKey } from '@/core/links'
 import { calibrate, calibrationLine, type Calibration, type Estimated } from '@/core/calibrate'
 import { handover, handoverText, type Handover, type HandoverTicket } from '@/core/handover'
-import { hoursFor } from '@/core/leave'
+import { dayTotals, isDayOff, targetMinutes, workMinutes, type DayTotals } from '@/core/day-totals'
 import { overtime, overtimeLine, type Overtime, type WorkedDay } from '@/core/overtime'
 import { periodReport, periodText, spanFrom, type PeriodReport, type Span } from '@/core/period'
 import { countKinds, findAll, type Hit, type HitKind } from '@/core/find'
@@ -44,7 +44,9 @@ import { brainOf, KIND_LABEL as BRAIN_KIND } from '@/core/bridge'
 import { titleFromFolder } from '@/core/library'
 import { isComplete, lastDays, lockLine, owedDays, streakOf, type DayState, type Owed, type Streak } from '@/core/habit'
 import { leftAt, regularisationNote } from '@/core/closeout'
-import { describeAdd, shortTicket, undoLabel, undoOffered, type Undoable } from '@/core/undo'
+import { describeAdd, shortTicket, undoLabel, undoOffered, type EntriesBefore, type Undoable } from '@/core/undo'
+import type { AuditWhat } from '@/core/audit'
+import { needsAction } from '@/core/issues'
 import { shotName } from '@/core/sync'
 import { BACKUP_MAX_BYTES, CLIP_RELEASE_TAG, clipName, clipsToKeep, clipUsable, MAX_SECONDS } from '@/core/clip'
 import { headline, recoverable, sealed, type DayEvidence, type Recovery } from '@/core/recover'
@@ -61,6 +63,7 @@ import { quietLinks, startedAndStopped, waitingLine, waitingOn } from '@/core/wa
 import { weekLine, weekSplit, type WeekReview } from '@/core/week'
 import { deepLine, deepStats, dueBlock, leftOf, progressOf, strayLine, strayMatch, suggestIntent, type Booked, type DeepStats, type Session } from '@/core/deepwork'
 import { askText, shouldAsk } from '@/core/ask'
+import { firstValueText, rateText, showFirstValue, showRate, showWelcomeBack, welcomeBackText, workdaysAway, RATE_AFTER_DAYS } from '@/core/engage'
 import { activity, draft, ticketsIn, type Activity } from '@/core/history'
 import { readiness } from '@/core/ready'
 import { briefing, dayReview, nextDay, type Briefing, type DayPlan, type DayReview } from '@/core/briefing'
@@ -87,7 +90,7 @@ import { GitHub } from '@/lib/github'
 import { keyPattern, keysIn, labelFor, mergePreview, mergeWorkspaces, pageMenu, type MenuItem, type TicketRow } from '@/core/links'
 import { explain, localZone, type Conversion } from '@/core/timezone'
 import { safeHref } from '@/core/markdown'
-import { uid, LINKS_MAX, NOTES_MAX, WORKSPACE_MAX, type TicketNote, type Workspace, type WorkspaceLink } from '@/lib/store'
+import { uid, LINKS_MAX, NOTES_MAX, WORKSPACE_MAX, type PromptDraft, type TicketNote, type Workspace, type WorkspaceLink } from '@/lib/store'
 import type { ZohoClient } from '@/lib/zoho'
 
 import type { Engine } from './engine'
@@ -124,6 +127,8 @@ export interface PromptContext {
 	timer: (RunningTimer & { minutesInSlot: number }) | null
 	snoozes: number
 	manual: boolean
+	/** What was typed for this same slot on another surface (overlay, window, popup) before it closed. */
+	draft?: PromptDraft
 }
 
 export interface TodayState {
@@ -140,6 +145,8 @@ export interface TodayState {
 	awaiting?: 'in' | 'out'
 	issues: Issue[]
 	loggedMinutes: number
+	/** Logged, target, clock and when the day is full: the same numbers on every surface. */
+	totals: DayTotals
 	nextPromptAt: number | null
 	timer: RunningTimer | null
 	pendingDays: string[]
@@ -205,8 +212,10 @@ export class DayCommands {
 			roleBlocked: !!rt.roleBlocked,
 			lastError: API_ENABLED && auth != null ? rt.lastError : rt.lastError && !API_NOISE.test(rt.lastError) ? rt.lastError : undefined,
 			awaiting: rt.awaiting,
-			issues,
-			loggedMinutes: entries.filter((e) => e.kind === 'work').reduce((s, e) => s + e.minutes, 0),
+			// Without Zoho there is nowhere to regularise a day.
+			issues: settings.noZoho ? [] : issues,
+			loggedMinutes: workMinutes(entries),
+			totals: dayTotals({ day, entries, settings, now }),
 			nextPromptAt,
 			timer,
 			pendingDays,
@@ -242,7 +251,7 @@ export class DayCommands {
 			// "Watched" means something will notice your punch: the API, or the
 			// reader on your own Zoho tab.
 			const watched = (API_ENABLED && (await this.store.auth()) != null) || (await this.store.pageSource()).req != null
-			return { pending: p, checkin: { awaiting: rt.awaiting, hasZoho: watched, mode: s.zohoMode, shiftStart: s.shiftStart, lastError: rt.lastError } }
+			return { pending: p, checkin: { awaiting: rt.awaiting, hasZoho: watched, noZoho: s.noZoho, mode: s.zohoMode, shiftStart: s.shiftStart, lastError: rt.lastError } }
 		}
 		if (p.kind === 'remind') {
 			const tasks = await this.store.tasks()
@@ -261,7 +270,7 @@ export class DayCommands {
 		}
 		const today = istDate(this.now())
 		const entries = await this.store.entries(today)
-		return { pending: p, wrapup: { date: today, loggedMinutes: entries.filter((e) => e.kind === 'work').reduce((a, e) => a + e.minutes, 0) } }
+		return { pending: p, wrapup: { date: today, loggedMinutes: workMinutes(entries) } }
 	}
 
 	// ── hourly prompt ──────────────────────────────────────────────────────
@@ -294,13 +303,13 @@ export class DayCommands {
 		const total = Math.round((end - start) / MIN)
 		const away = awayMinutes(spans, start, end)
 		const todayEntries = await this.store.entries(today)
-		const loggedToday = todayEntries.filter((e) => e.kind === 'work').reduce((n, e) => n + e.minutes, 0)
+		const totals = dayTotals({ day, entries: todayEntries, settings: s, now })
 		return {
 			slotStart: start,
 			slotEnd: end,
-			loggedToday,
-			targetToday: day.isOff ? 0 : hoursFor(day.offKind === 'half' ? 'half' : 'work', s.minHours) * 60,
-			elapsedToday: day.checkedInAt != null ? Math.round(((day.checkedOutAt ?? now) - day.checkedInAt) / MIN) : 0,
+			loggedToday: totals.logged,
+			targetToday: totals.target,
+			elapsedToday: totals.elapsed,
 			label: `${istTime(start)} – ${istTime(end)}`,
 			minutes: Math.max(0, total - away),
 			totalMinutes: total,
@@ -318,7 +327,32 @@ export class DayCommands {
 			timer: timer ? { ...timer, minutesInSlot: Math.max(0, Math.round((end - Math.max(timer.startedAt, start)) / MIN)) } : null,
 			snoozes: rt.snoozes,
 			manual,
+			...(await this.draftFor(start)),
 		}
+	}
+
+	private async draftFor(slotStart: number): Promise<{ draft?: PromptDraft }> {
+		const d = await this.store.promptDraft(slotStart)
+		return d && d.text.trim() ? { draft: d } : {}
+	}
+
+	/**
+	 * The card as it is being typed, saved as it changes (the card debounces it).
+	 * No `changed()` here: every keystroke must not redraw every open surface.
+	 */
+	async savePromptDraft(d: Omit<PromptDraft, 'at'>): Promise<void> {
+		if (!Number.isFinite(d.slotStart)) return
+		if (!d.text.trim()) return this.store.clearPromptDraft(d.slotStart)
+		await this.store.savePromptDraft({ ...d, text: d.text.slice(0, 4000), at: this.now() })
+	}
+
+	/** The saved draft for a slot, for a surface that already holds its context. */
+	async promptDraft(slotStart: number): Promise<PromptDraft | null> {
+		return (await this.draftFor(slotStart)).draft ?? null
+	}
+
+	async clearPromptDraft(slotStart: number): Promise<void> {
+		await this.store.clearPromptDraft(slotStart)
 	}
 
 	/**
@@ -396,7 +430,8 @@ export class DayCommands {
 		}
 		const jobs = await this.store.jobs()
 		if (jobs.length && !input.jobId) throw new Error('Pick the Zoho job this time belongs to.')
-		await this.store.addEntry({
+		const status = await this.statusOf([istDate(input.slotStart)])
+		const saved = await this.store.addEntry({
 			date: istDate(input.slotStart),
 			slotStart: input.slotStart,
 			slotEnd: input.slotEnd,
@@ -406,6 +441,9 @@ export class DayCommands {
 			minutes: Math.round(input.minutes),
 			kind: 'work',
 		})
+		await this.rememberAdded([saved], status, `logging ${fmtMinutes(saved.minutes)}`)
+		// Answered: the half-typed copy has done its job.
+		await this.store.clearPromptDraft(input.slotStart)
 		await this.afterAnswer(input.slotEnd)
 		// The others would want to see this; it goes up with the next burst.
 		await this.teamChanged().catch(() => undefined)
@@ -434,16 +472,25 @@ export class DayCommands {
 	 * be added again if it turns out it did happen after all.
 	 */
 	async deleteEntry(date: string, uid: string): Promise<void> {
+		return this.deleteEntries(date, [uid])
+	}
+
+	/** Several rows in one go — a task's three hourly entries are one line, one Delete and one Undo. */
+	async deleteEntries(date: string, uids: string[]): Promise<void> {
 		const list = await this.store.entries(date)
-		const gone = list.find((e) => e.uid === uid)
-		if (!gone) throw new Error('That entry is already gone.')
-		if (gone.synced) throw new Error('That one is already in Zoho — remove it there instead.')
-		await this.dismissWorklogs([gone])
-		await this.store.setEntries(date, list.filter((e) => e.uid !== uid))
-		if (gone.meetingId) {
+		const gone = list.filter((e) => uids.includes(e.uid))
+		if (!gone.length) throw new Error('That entry is already gone.')
+		if (gone.some((e) => e.synced)) throw new Error('That one is already in Zoho — remove it there instead.')
+		const status = await this.statusOf([date])
+		await this.dismissWorklogs(gone)
+		await this.store.setEntries(date, list.filter((e) => !gone.includes(e)))
+		const met = new Set(gone.flatMap((e) => (e.meetingId ? [e.meetingId] : [])))
+		if (met.size) {
 			const meetings = await this.store.meetings()
-			await this.store.saveMeetings(meetings.map((m) => (m.id === gone.meetingId && m.loggedOn === date ? { ...m, loggedOn: undefined } : m)))
+			await this.store.saveMeetings(meetings.map((m) => (met.has(m.id) && m.loggedOn === date ? { ...m, loggedOn: undefined } : m)))
 		}
+		const label = gone.length > 1 ? `deleting ${gone.length} entries` : `deleting “${shortTicket(gone[0].text || gone[0].kind)}”`
+		await this.remember({ kind: 'entries', label, at: this.now(), before: { added: [], removed: gone, status } satisfies EntriesBefore })
 		await this.engine.reconcile()
 		this.env.ui.changed()
 	}
@@ -451,6 +498,7 @@ export class DayCommands {
 	async takeBreak(slotStart: number, slotEnd: number): Promise<void> {
 		await this.store.addEntry({ date: istDate(slotStart), slotStart, slotEnd, text: 'Lunch / break', minutes: 0, kind: 'break' })
 		await this.engine.noteBreak()
+		await this.store.clearPromptDraft(slotStart)
 		await this.afterAnswer(slotEnd)
 	}
 
@@ -619,7 +667,9 @@ export class DayCommands {
 	}
 
 	async deleteBlock(id: string): Promise<void> {
+		const gone = (await this.blocks()).find((b) => b.id === id)
 		await this.store.saveSettings({ blocks: (await this.blocks()).filter((b) => b.id !== id) })
+		if (gone) await this.remember({ kind: 'block', id, label: `deleting the ${gone.time} block`, at: this.now(), before: gone })
 		this.env.ui.changed()
 	}
 
@@ -645,6 +695,18 @@ export class DayCommands {
 		const rt = await this.store.runtime()
 		const stats = deepStats(rt.deep ?? [], from, today)
 		return { stats, line: deepLine(stats) }
+	}
+
+	/**
+	 * "Pause for today": the hourly card stops until tomorrow. Its own button,
+	 * because a snooze that has to be pressed every ten minutes on a day of
+	 * meetings is how a reminder gets uninstalled.
+	 */
+	async pausePrompts(paused = true): Promise<void> {
+		await this.store.updateDay(istDate(this.now()), { promptsPaused: paused })
+		const rt = await this.store.runtime()
+		if (paused && rt.pending?.kind === 'prompt' && !rt.pending.manual) await this.engine.clearPending()
+		this.env.ui.changed()
 	}
 
 	/** "Snooze 10 min (on a call)": the forced UI comes back after 10 minutes. */
@@ -716,6 +778,11 @@ export class DayCommands {
 		const now = this.now()
 		const today = istDate(now)
 		const rt = await this.store.runtime()
+		// Without Zoho there is nothing to open: pressing the button is the punch.
+		if (s.noZoho) {
+			await this.confirmAttendance(checkIn ? 'in' : 'out')
+			return { result: 'done' }
+		}
 		if (allowed(s.zohoMode, 'attendance') && !rt.roleBlocked && (await this.zoho.hasAuth())) {
 			// Zoho's attendance API needs an employee: emailId, empId or mapId.
 			if (!s.email) throw new Error('Set your Zoho email in Settings first — Zoho needs it to record the punch.')
@@ -1229,6 +1296,7 @@ export class DayCommands {
 	}
 
 	async openZoho(): Promise<void> {
+		if ((await this.store.settings()).noZoho) return
 		await this.env.ui.openUrl((await this.store.settings()).attendanceUrl)
 	}
 
@@ -1529,7 +1597,9 @@ export class DayCommands {
 	}
 
 	async deleteMeeting(id: string): Promise<void> {
+		const gone = (await this.store.meetings()).find((m) => m.id === id)
 		await this.store.saveMeetings((await this.store.meetings()).filter((m) => m.id !== id))
+		if (gone) await this.remember({ kind: 'meeting', id, label: `deleting ${shortTicket(gone.name)}`, at: this.now(), before: gone })
 		this.env.ui.changed()
 	}
 
@@ -1913,7 +1983,9 @@ export class DayCommands {
 
 	/** The token is written, never read back — the UI only ever learns that one is set. */
 	async saveSyncToken(token: string): Promise<void> {
+		const had = !!(await this.store.syncToken())
 		await this.store.saveSyncToken(token)
+		if (had && !token.trim()) await this.audit('disconnect', { detail: 'the GitHub backup' })
 		await this.store.updateRuntime((r) => void (r.sync = { ...r.sync, error: undefined }))
 		this.env.ui.changed()
 	}
@@ -2184,10 +2256,12 @@ export class DayCommands {
 		const apiReady = API_ENABLED && !rt.roleBlocked && (await this.zoho.hasAuth())
 		return readiness({
 			now,
+			noZoho: s.noZoho,
 			read: page.read
 				? { at: page.read.at, firstIn: page.read.data.firstIn, lastOut: page.read.data.lastOut, source: page.read.source, missing: page.read.data.missing }
 				: undefined,
 			jobs: jobs.length,
+			writes: s.zohoMode !== 'reminder',
 			shift: { start: s.shiftStart, end: s.shiftEnd, confirmed: !!flags.shift },
 			tabOpen: await (this.env.ui.hasZohoTab?.() ?? Promise.resolve(false)),
 			apiReady,
@@ -2282,6 +2356,87 @@ export class DayCommands {
 		this.env.ui.changed()
 	}
 
+	// ── the moments outside the loop: first value, welcome back, review ask ──
+	/**
+	 * At most one card for the Today page, chosen in this order: welcome back,
+	 * the first time it paid off, the review ask. Never a notification and never
+	 * a forced card; rules and wording live in core/engage.ts.
+	 *
+	 * `fromStore` comes from the page, which can see whether Chrome installed this
+	 * copy from the Web Store (an unpacked copy has no review page to send you to).
+	 */
+	async engagement(fromStore = false): Promise<{ kind: 'back' | 'first' | 'rate'; text: string } | null> {
+		const now = this.now()
+		const today = istDate(now)
+		const [s, rt] = await Promise.all([this.store.settings(), this.store.runtime()])
+		const use = rt.use ?? {}
+		const days = use.days ?? []
+		const before = days.filter((d) => d < today)
+		const lastBefore = before[before.length - 1]
+		const isWork = (d: string) => isWorkDay(d, s.workDays)
+
+		const away = lastBefore ? workdaysAway(lastBefore, today, isWork, addDays) : 0
+		if (showWelcomeBack({ enabled: s.welcomeBack, lastBefore, away, closedOn: use.backClosedOn, today })) {
+			// What is waiting: the working days in the gap (the last fortnight of
+			// them at most) that are not days off and have nothing written down.
+			let openDays = 0
+			for (let d = addDays(lastBefore!, 1), i = 0; d < today && i < 14; d = addDays(d, 1)) {
+				if (!isWork(d)) continue
+				i++
+				const [day, entries] = await Promise.all([this.store.day(d), this.store.entries(d)])
+				if (!day.isOff && !entries.some((e) => e.kind === 'work')) openDays++
+			}
+			const tasks = (await this.store.tasks()).filter((t) => t.status !== 'done' && t.kind !== 'note').length
+			return { kind: 'back', text: welcomeBackText({ away, openDays, tasks }) }
+		}
+
+		if (s.firstValueNote && !use.firstSeen && days.length <= 7) {
+			let entries = 0
+			let minutes = 0
+			for (const d of days) {
+				for (const e of await this.store.entries(d)) if (e.kind === 'work') (entries++, (minutes += e.minutes))
+			}
+			if (showFirstValue({ enabled: s.firstValueNote, entries, activeDays: days.length, seen: !!use.firstSeen })) {
+				return { kind: 'first', text: firstValueText({ entries, minutes, noZoho: s.noZoho }) }
+			}
+		}
+
+		// The cheap checks first: counting good days reads a day at a time.
+		if (s.rateAsk && fromStore && !use.rated && !use.rateNever && days.length >= RATE_AFTER_DAYS) {
+			const support = await this.supportAsk()
+			let goodDays = 0
+			for (const d of days) if ((await this.store.entries(d)).some((e) => e.kind === 'work')) goodDays++
+			const show = showRate({
+				enabled: s.rateAsk,
+				now,
+				fromStore,
+				activeDays: days.length,
+				goodDays,
+				rated: use.rated,
+				never: use.rateNever,
+				declines: use.rateDeclines,
+				declinedAt: use.rateDeclinedAt,
+				busy: rt.pending != null || support.show,
+			})
+			if (show) return { kind: 'rate', text: rateText(goodDays) }
+		}
+		return null
+	}
+
+	/** Closing a card is an answer, and it is kept: none of them comes back for the same reason. */
+	async answerEngagement(kind: 'back' | 'first' | 'rate', answer: 'close' | 'rated' | 'later' | 'never' = 'close'): Promise<void> {
+		const now = this.now()
+		await this.store.updateRuntime((r) => {
+			const use = r.use ?? {}
+			if (kind === 'back') r.use = { ...use, backClosedOn: istDate(now) }
+			else if (kind === 'first') r.use = { ...use, firstSeen: true }
+			else if (answer === 'rated') r.use = { ...use, rated: true }
+			else if (answer === 'never') r.use = { ...use, rateNever: true }
+			else r.use = { ...use, rateDeclines: (use.rateDeclines ?? 0) + 1, rateDeclinedAt: now }
+		})
+		this.env.ui.changed()
+	}
+
 	// ── the two ends of a day ──────────────────────────────────────────────
 	/** The morning briefing: the last day you worked, what is open, what to start with. */
 	async briefing(): Promise<Briefing> {
@@ -2298,7 +2453,7 @@ export class DayCommands {
 			this.store.pendingDays(addDays(today, -14), today),
 			this.store.issues(),
 		])
-		return briefing({ today, about, now, entries, jobs, tasks, tickets, plan, pendingDays, issues: issues.filter((x) => x.resolvedAt == null) })
+		return briefing({ today, about, now, entries, jobs, tasks, tickets, plan, pendingDays, issues: s.noZoho ? [] : issues.filter(needsAction) })
 	}
 
 	/** The day said back to you, for closing it. */
@@ -2542,12 +2697,22 @@ export class DayCommands {
 	}
 
 	async updateTask(id: string, patch: Partial<Omit<Task, 'uid'>>) {
-		await updateTask(this.store, id, patch)
+		await updateTask(this.store, id, await this.blockStamp(id, patch))
 		this.env.ui.changed()
 	}
 
+	/** When it was blocked and why, kept with the block and dropped with it. */
+	private async blockStamp(id: string, patch: Partial<Omit<Task, 'uid'>>): Promise<Partial<Omit<Task, 'uid'>>> {
+		if (patch.blocked == null) return patch
+		if (!patch.blocked) return { ...patch, blockedAt: undefined, blockedReason: undefined }
+		const was = (await this.store.tasks()).find((t) => t.uid === id)
+		return { ...patch, blockedAt: was?.blocked ? (was.blockedAt ?? was.createdAt) : this.now(), blockedReason: patch.blockedReason?.replace(/\s+/g, ' ').trim().slice(0, 140) || undefined }
+	}
+
 	async deleteTask(id: string) {
+		const [gone, timer] = await Promise.all([this.store.tasks().then((l) => l.find((t) => t.uid === id)), this.store.timer()])
 		await deleteTask(this.store, id)
+		if (gone) await this.remember({ kind: 'task', id, label: `deleting ${shortTicket(gone.title)}`, at: this.now(), before: { task: gone, timer: timer?.taskUid === id ? timer : null } })
 		this.env.ui.changed()
 	}
 
@@ -2643,6 +2808,7 @@ export class DayCommands {
 			throw e
 		}
 		await this.store.updateRuntime((r) => void (r.team = { at: this.now(), error: undefined }))
+		await this.audit('share', { detail: `${list.length} day${list.length === 1 ? '' : 's'} — ${shared.join(', ')}` })
 		this.env.ui.changed()
 		return { days: list.length, shared }
 	}
@@ -2722,6 +2888,7 @@ export class DayCommands {
 	async leaveTeam(): Promise<void> {
 		await this.store.saveSettings({ teamRepo: '', shareHours: false, shareWhat: false, shareLearnings: false, pageNotes: false })
 		await this.store.updateRuntime((r) => void (r.team = undefined))
+		await this.audit('disconnect', { detail: 'the team repository' })
 		this.env.ui.changed()
 	}
 
@@ -3162,26 +3329,23 @@ export class DayCommands {
 		for (let i = 20; i >= 0; i--) {
 			const date = addDays(today, -i)
 			const [day, entries] = await Promise.all([this.store.day(date), this.store.entries(date)])
-			const off = day.isOff || (day.offKind != null && day.offKind !== 'half') || !isWorkDay(date, s.workDays)
+			const off = isDayOff(day, s.workDays)
 			states.push({
 				date,
-				loggedMinutes: entries.filter((e) => e.kind === 'work').reduce((n, e) => n + e.minutes, 0),
-				expectedMinutes: off ? 0 : hoursFor(day.offKind === 'half' ? 'half' : 'work', s.minHours) * 60,
+				loggedMinutes: workMinutes(entries),
+				expectedMinutes: targetMinutes(day, s),
 				checkedIn: day.checkedInAt != null,
 				off,
 			})
 		}
 		const mine = states.find((d) => d.date === today)!
-		const day = await this.store.day(today)
-		const elapsed = day.checkedInAt != null ? Math.round(((day.checkedOutAt ?? now) - day.checkedInAt) / MIN) : 0
+		const t = dayTotals({ day: await this.store.day(today), entries: await this.store.entries(today), settings: s, now })
 		return {
 			today,
-			logged: mine.loggedMinutes,
-			target: mine.expectedMinutes,
-			elapsed,
-			// Measured against the clock, not the target: at eleven in the morning
-			// you are not six hours behind, you are however long you have been here.
-			gap: mine.off ? 0 : Math.max(0, Math.min(elapsed, mine.expectedMinutes) - mine.loggedMinutes),
+			logged: t.logged,
+			target: t.target,
+			elapsed: t.elapsed,
+			gap: t.gap,
 			checkedIn: mine.checkedIn,
 			off: mine.off,
 			streak: streakOf(states, today),
@@ -3193,9 +3357,44 @@ export class DayCommands {
 	// ── putting it back ────────────────────────────────────────────────────
 
 	/** Keep one record as it was, so the next thing done to it can be undone. */
-	private async remember(u: Undoable): Promise<void> {
+	protected async remember(u: Undoable): Promise<void> {
 		if (!u.label) return // a placeholder taken before the work; the real one follows
 		await this.store.updateRuntime((r) => void (r.undo = { kind: u.kind, label: u.label, at: u.at, before: u.before, id: u.id }))
+	}
+
+	/** What each day's timesheet says now, before the rows under it change. */
+	protected async statusOf(dates: string[]): Promise<EntriesBefore['status']> {
+		const days = await Promise.all([...new Set(dates)].map((d) => this.store.day(d)))
+		return Object.fromEntries(days.map((d) => [d.date, d.timelogStatus]))
+	}
+
+	protected rememberAdded(added: Entry[], status: EntriesBefore['status'], label: string): Promise<void> {
+		return this.remember({ kind: 'entries', label, at: this.now(), before: { added: added.map((e) => ({ date: e.date, uid: e.uid, synced: e.synced })), removed: [], status } satisfies EntriesBefore })
+	}
+
+	/** Rows back as they were: added ones out, removed ones in, and what hung on them. */
+	private async undoEntries(b: EntriesBefore): Promise<void> {
+		for (const [date, status] of Object.entries(b.status)) {
+			const list = await this.store.entries(date)
+			// Sent to Zoho since: taking it out here would leave Zoho holding a row nobody can see.
+			const out = new Set(b.added.filter((a) => a.date === date && list.find((e) => e.uid === a.uid)?.synced === a.synced).map((a) => a.uid))
+			const back = b.removed.filter((e) => e.date === date && !list.some((x) => x.uid === e.uid))
+			const next = [...list.filter((e) => !out.has(e.uid)), ...back].sort((x, y) => x.slotStart - y.slotStart)
+			await this.store.setEntries(date, next)
+			// "Logged" is only true again when nothing on the day is waiting.
+			const waiting = next.some((e) => e.kind === 'work' && !e.synced)
+			await this.store.updateDay(date, { timelogStatus: status === 'pushed' && waiting ? 'pending' : status })
+		}
+		const logs = new Set(b.removed.flatMap((e) => (e.bridgeWorklogId ? [e.bridgeWorklogId] : [])))
+		if (logs.size) await this.store.updateRuntime((r) => void (r.bridge = { ...r.bridge, dismissedWorklogs: (r.bridge?.dismissedWorklogs ?? []).filter((x) => !logs.has(x)) }))
+		const met = new Map(b.removed.flatMap((e) => (e.meetingId ? [[e.meetingId, e.date] as const] : [])))
+		if (met.size) await this.store.saveMeetings((await this.store.meetings()).map((m) => (met.has(m.id) ? { ...m, loggedOn: met.get(m.id) } : m)))
+		await this.engine.reconcile()
+	}
+
+	/** One line in the record of what left WorkPulse. Never holds what you wrote. */
+	protected audit(what: AuditWhat, more: { date?: string; detail?: string } = {}): Promise<void> {
+		return this.store.addAudit({ at: this.now(), what, ...more })
 	}
 
 	/** What could be put back, if anything, and what it would say on the button. */
@@ -3233,6 +3432,22 @@ export class DayCommands {
 			const list = await this.store.pageNotes<LocalNote>()
 			const before = u.before as LocalNote | null
 			if (before) await this.store.savePageNotes(trimNotes(list.some((n) => n.id === before.id) ? list.map((n) => (n.id === before.id ? before : n)) : [...list, before]))
+		} else if (u.kind === 'entries') {
+			await this.undoEntries(u.before as EntriesBefore)
+		} else if (u.kind === 'task') {
+			const { task, timer } = u.before as { task: Task; timer: Timer | null }
+			const list = await this.store.tasks()
+			if (!list.some((t) => t.uid === task.uid)) await this.store.saveTasks([task, ...list])
+			// Only if nothing else was started meanwhile: one timer runs at a time.
+			if (timer && !(await this.store.timer())) await this.store.setTimer(timer)
+		} else if (u.kind === 'block') {
+			const b = u.before as Booked
+			const list = await this.blocks()
+			if (!list.some((x) => x.id === b.id)) await this.store.saveSettings({ blocks: [...list, b] })
+		} else if (u.kind === 'meeting') {
+			const m = u.before as Meeting
+			const list = await this.store.meetings()
+			if (!list.some((x) => x.id === m.id)) await this.store.saveMeetings([...list, m])
 		}
 		this.env.ui.changed()
 		return { label: u.label }
@@ -3422,15 +3637,14 @@ export class DayCommands {
 		const days: WorkedDay[] = []
 		for (let d = start; d <= end; d = addDays(d, 1)) {
 			const [day, entries] = await Promise.all([this.store.day(d), this.store.entries(d)])
-			const logged = entries.filter((e) => e.kind === 'work').reduce((n, e) => n + e.minutes, 0)
+			const logged = workMinutes(entries)
 			const clock = day.checkedInAt != null && day.checkedOutAt != null ? Math.round((day.checkedOutAt - day.checkedInAt) / MIN) : (day.zohoMinutes ?? 0)
-			const off = day.isOff || (day.offKind != null && day.offKind !== 'half')
 			days.push({
 				date: d,
 				clockMinutes: clock,
 				loggedMinutes: logged,
-				expectedMinutes: off || !isWorkDay(d, s.workDays) ? 0 : hoursFor(day.offKind === 'half' ? 'half' : 'work', s.minHours) * 60,
-				off: off || !isWorkDay(d, s.workDays),
+				expectedMinutes: targetMinutes(day, s),
+				off: isDayOff(day, s.workDays),
 			})
 		}
 		const o = overtime(days, start, end)

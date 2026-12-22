@@ -8,6 +8,7 @@ import { API_ENABLED } from '@/core/features'
 import type { DataCenter } from '@/core/types'
 import { call } from '@/lib/rpc'
 
+import { GetStarted, useGetStarted } from './GetStarted'
 import { Ready } from './Ready'
 import { ZohoAreas } from './ZohoAreas'
 import { copyText, useAction, useLive } from '@/ui/hooks'
@@ -16,6 +17,21 @@ import { PageSourcePanel } from './PageSourcePanel'
 
 type Check = { ok: boolean; detail: string; blocked?: boolean }
 type Test = { attendance: Check; jobs: Check; report: Check }
+
+/** Folded under "More detail" until the three Get started steps are done. */
+function Fold({ open, children }: { open: boolean; children: React.ReactNode }) {
+	if (open) return <>{children}</>
+	return (
+		<details className="wp-stack" style={{ gap: 20 }}>
+			<summary className="wp-muted wp-small" style={{ cursor: 'pointer' }}>
+				More detail and other ways to set up
+			</summary>
+			<div className="wp-stack" style={{ gap: 20, marginTop: 14 }}>
+				{children}
+			</div>
+		</details>
+	)
+}
 
 function StepHead({ n, title, done }: { n?: number; title: string; done?: boolean }) {
 	return (
@@ -80,7 +96,8 @@ export function ConnectView() {
 	const [showSelf, setShowSelf] = useState(false)
 	const [test, setTest] = useState<Test | null>(null)
 	const { busy, error, run } = useAction()
-	if (!info) return <div className="wp-muted">Loading…</div>
+	const start = useGetStarted()
+	if (!info || !start.loaded) return <div className="wp-muted">Loading…</div>
 
 	const id = clientId ?? info.clientId
 	const save = (patch: { email?: string; dataCenter?: DataCenter }) => run(async () => {
@@ -93,7 +110,7 @@ export function ConnectView() {
 			<div className="wp-page-head">
 				<div>
 					<div className="wp-eyebrow">Once, then it looks after itself</div>
-					<h1 className="wp-title">Connect Zoho People</h1>
+					<h1 className="wp-title">{start.noZoho ? 'Get started' : 'Connect Zoho People'}</h1>
 				</div>
 				{API_ENABLED && info.auth ? (
 					<span className="wp-chip wp-chip-ok">
@@ -102,6 +119,11 @@ export function ConnectView() {
 				) : null}
 			</div>
 
+			{/* The first minute: three steps. Everything below is the detail, folded
+			    away until they are done so a new install sees one thing to do. */}
+			<GetStarted state={start} />
+
+			<Fold open={start.finished && !start.noZoho}>
 			{/* The answer first, once. The steps below it are for when it is no. */}
 			<Ready always />
 
@@ -145,6 +167,7 @@ export function ConnectView() {
 			</section>
 
 			<PageSourcePanel />
+			</Fold>
 
 			{API_ENABLED && (
 			<details className="wp-card">

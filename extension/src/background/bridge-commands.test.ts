@@ -12,6 +12,8 @@ const remote = vi.hoisted(() => ({
 	files: {} as Record<string, string>,
 	commits: [] as string[][],
 	down: false,
+	/** A token scoped Contents: Read — reads answer, commits are refused. */
+	readOnly: false,
 	/** What treeIfChanged answers; null = 304. */
 	tree: null as { etag?: string; truncated?: boolean; files: { path: string; sha: string }[] } | null,
 	etagsAsked: [] as (string | undefined)[],
@@ -28,6 +30,7 @@ vi.mock('@/lib/github', () => ({
 		}
 		async commit(files: { path: string; content: string }[]) {
 			if (remote.down) throw new Error('offline')
+			if (remote.readOnly) throw new Error('Resource not accessible by personal access token')
 			remote.commits.push(files.map((f) => f.path))
 			for (const f of files) remote.files[f.path] = f.content
 		}
@@ -53,6 +56,7 @@ beforeEach(() => {
 	remote.files = {}
 	remote.commits = []
 	remote.down = false
+	remote.readOnly = false
 	remote.tree = null
 	remote.etagsAsked = []
 	remote.blobs = {}
@@ -235,6 +239,35 @@ describe('managing what was saved', () => {
 		await expect(cmd.bridgeAmend('e_nope', { state: 'archived' })).rejects.toThrow('not here')
 	})
 
+	// The ordinary shape of a token scoped Contents: Read. A sync that reads
+	// fine and cannot write used to report success and wipe the warning, so the
+	// Brain said "synced" while every entry sat in this browser.
+	it('should keep saying so when a sync can read but cannot write', async () => {
+		remote.readOnly = true
+		const e = await cmd.bridgeAdd({ kind: 'note', scope: 'work', title: 'Stuck here' })
+		expect(e.queued).toBe(true)
+		expect((await cmd.bridge()).error).toBeTruthy()
+
+		remote.tree = { etag: 'v1', files: [] }
+		await cmd.pollBridge(true)
+		const after = await cmd.bridge()
+		expect(after.queued).toBe(1)
+		expect(after.error).toMatch(/not sent/i)
+	})
+
+	it('should clear the warning once the write actually goes through', async () => {
+		remote.readOnly = true
+		await cmd.bridgeAdd({ kind: 'note', scope: 'work', title: 'Stuck here' })
+		expect((await cmd.bridge()).error).toBeTruthy()
+
+		remote.readOnly = false
+		remote.tree = { etag: 'v1', files: [] }
+		await cmd.pollBridge(true)
+		const after = await cmd.bridge()
+		expect(after.queued).toBe(0)
+		expect(after.error).toBeUndefined()
+	})
+
 	it('applies an edit made offline at once, and sends it later', async () => {
 		const e = await cmd.bridgeAdd({ kind: 'note', scope: 'work', title: 'Before' })
 		remote.down = true
@@ -260,6 +293,63 @@ describe('Claude Code work-log restore', () => {
 		await store.setEntries(date, [])
 		expect(await (cmd as any).importWorklogs(file, clock)).toBe(1)
 		expect(await store.entries(date)).toHaveLength(1)
+	})
+
+	it('counts parallel sessions once: overlapping intervals add only the time not already on the day', async () => {
+		const m = 60_000
+		const base = clock - 120 * m
+		const line = (id: string, from: number, to: number) => JSON.stringify({ schema: 'workpulse.worklog/1', id, from, to, text: 'Claude Code work · x' })
+		// A 60 min session, a sub-agent inside it, and a second session that runs 30 min past it.
+		const file = { 'bridge/worklogs/2026-10/cli-a.jsonl': [line('a', base, base + 60 * m), line('b', base + 10 * m, base + 40 * m), line('c', base + 30 * m, base + 90 * m)].join('\n') }
+		await (cmd as any).importWorklogs(file, clock)
+		const date = new Date(base).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+		const rows = await store.entries(date)
+		expect(rows.reduce((n, e) => n + e.minutes, 0)).toBe(90)
+		expect(rows.map((e) => e.bridgeWorklogId).sort()).toEqual(['a', 'c'])
+		// Synced again: nothing more.
+		await (cmd as any).importWorklogs(file, clock)
+		expect((await store.entries(date)).reduce((n, e) => n + e.minutes, 0)).toBe(90)
+	})
+
+	it('does not add Claude time over an hour you already logged yourself', async () => {
+		const m = 60_000
+		const base = clock - 120 * m
+		const date = new Date(base).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+		await store.addEntry({ date, slotStart: base, slotEnd: base + 60 * m, text: 'Standup and review', minutes: 60, kind: 'work' } as any)
+		const file = { 'bridge/worklogs/2026-10/cli-a.jsonl': JSON.stringify({ schema: 'workpulse.worklog/1', id: 'z', from: base + 30 * m, to: base + 75 * m, text: 'Claude Code work · x' }) }
+		await (cmd as any).importWorklogs(file, clock)
+		const auto = (await store.entries(date)).filter((e) => e.auto)
+		expect(auto).toHaveLength(1)
+		expect(auto[0]).toMatchObject({ slotStart: base + 60 * m, slotEnd: base + 75 * m, minutes: 15 })
+	})
+
+	// Claude knows the ticket; it never knows Zoho's id for the task. Without
+	// this the hour arrives with no task, and the push either refuses it or
+	// files it under whatever the captured template carried.
+	it('should file the hour under the task named after the ticket', async () => {
+		await store.saveJobs([
+			{ id: 'job-pay', name: 'PAY-2952', project: 'LeapPay', projectId: 'p1' },
+			{ id: 'job-other', name: 'Code review', project: 'Engineering', projectId: 'p2' },
+		], clock)
+		const from = clock - 30 * 60_000
+		const file = {
+			'bridge/worklogs/2026-10/cli-a.jsonl': JSON.stringify({ schema: 'workpulse.worklog/1', id: 'claude-t', from, to: clock - 60_000, text: 'Fixed webhook retries for PAY-2952' }),
+		}
+		expect(await (cmd as any).importWorklogs(file, clock)).toBe(1)
+		const date = new Date(from).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+		expect((await store.entries(date))[0]).toMatchObject({ jobId: 'job-pay', ticket: 'PAY-2952' })
+	})
+
+	it('should fall back to the default task when no task carries the ticket', async () => {
+		await store.saveJobs([{ id: 'job-other', name: 'Code review', project: 'Engineering' }], clock)
+		await store.saveSettings({ defaultJobId: 'job-other' })
+		const from = clock - 30 * 60_000
+		const file = {
+			'bridge/worklogs/2026-10/cli-a.jsonl': JSON.stringify({ schema: 'workpulse.worklog/1', id: 'claude-f', from, to: clock - 60_000, text: 'Refactored the date helpers' }),
+		}
+		expect(await (cmd as any).importWorklogs(file, clock)).toBe(1)
+		const date = new Date(from).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+		expect((await store.entries(date))[0]).toMatchObject({ jobId: 'job-other' })
 	})
 })
 
@@ -631,5 +721,73 @@ describe('Save to Brain', () => {
 		remote.blobs.gone = ack(a.saved.id, { state: 'done' })
 		await cmd.pollBridge()
 		expect((await cmd.bridge()).saved[0].state).toBe('done')
+	})
+})
+
+describe('a push the CLI asked for', () => {
+	const path = 'bridge/worklogs/2026-10/cli-a.jsonl'
+	const req = (id: string, at: number, to?: string) => JSON.stringify({ schema: 'workpulse.worklog.push/1', id, at, device: 'cli-a', ...(to ? { to } : {}) })
+	const outcome = async () => (await store.runtime()).bridge?.cliPush
+
+	it('should act on it once and keep the reason where Review can show it', async () => {
+		const files = { [path]: req('r1', clock - 60_000) }
+		expect(await (cmd as any).runPushRequests(files, clock)).toBe(true)
+		// A push that cannot go through must leave its reason behind rather than
+		// throw: the sync carries other work, and the CLI has no other way to be
+		// told. (Which reason, for each mode, is covered in engine.test.ts.)
+		const r = await outcome()
+		expect(r).toMatchObject({ status: 'failed' })
+		expect(r!.message).toBeTruthy()
+
+		// Asking again with the same line must not push again.
+		expect(await (cmd as any).runPushRequests(files, clock)).toBe(false)
+	})
+
+	it('should ignore a request that has gone stale', async () => {
+		expect(await (cmd as any).runPushRequests({ [path]: req('old', clock - 7 * 3_600_000) }, clock)).toBe(false)
+		expect(await outcome()).toBeUndefined()
+	})
+
+	it('should treat three requests in a row as one push, for the newest day', async () => {
+		const files = { [path]: [req('a', clock - 300_000, '2026-10-05'), req('b', clock - 120_000, '2026-10-12'), 'not json'].join('\n') }
+		expect(await (cmd as any).runPushRequests(files, clock)).toBe(true)
+		expect(await outcome()).toMatchObject({ to: '2026-10-12' })
+		expect(await (cmd as any).runPushRequests(files, clock)).toBe(false)
+	})
+})
+
+describe('requests to Claude Code and what came back', () => {
+	// A line exactly as `wp-brain add mistake … --ticket PAY-100 --project acme/payments` writes it (cli/brain-roundtrip.test.mjs proves the CLI side).
+	const cliLine = JSON.stringify({ schema: 'workpulse.bridge.entry/1', id: 'e_cli1', at: clock - 3_600_000, device: 'cli-mac', kind: 'mistake', title: 'Refund webhook retried twice: no idempotency key #webhooks', scope: 'work', ticket: 'PAY-100', project: 'acme/payments', rootCause: 'no idempotency key', tags: ['webhooks'] })
+
+	it('a request is listed as waiting, then as picked up by the machine whose ack lands', async () => {
+		await connect()
+		const ask = await cmd.bridgeAsk('Plan PAY-100 before standup', 'PAY-100')
+		expect(ask).toMatchObject({ state: 'waiting', ticket: 'PAY-100' })
+		expect(remote.commits.at(-1)?.[0]).toMatch(/^bridge\/inbox\/to-cli\/.+\.json$/)
+		expect((await cmd.bridge()).asks).toEqual([ask])
+
+		remote.tree = { etag: '"t1"', files: [] }
+		await cmd.pollBridge()
+		expect((await cmd.bridge()).asks[0].state).toBe('waiting')
+
+		remote.tree = { etag: '"t2"', files: [{ path: `bridge/inbox/acks/cli-mac/${ask.id}.json`, sha: 'k1' }] }
+		await cmd.pollBridge()
+		expect((await cmd.bridge()).asks[0]).toMatchObject({ id: ask.id, state: 'done', by: 'cli-mac' })
+	})
+
+	it('what Claude Code recorded for a ticket reaches the ticket page, found by the key in the name or the tracker link', async () => {
+		const { spaceTicketKey } = await import('@/core/links')
+		const { filter } = await import('@/core/bridge')
+		await connect()
+		remote.files['bridge/entries/2026-10/cli-mac.jsonl'] = cliLine + '\n'
+		remote.tree = { etag: '"e1"', files: [{ path: 'bridge/entries/2026-10/cli-mac.jsonl', sha: 'c1' }] }
+		await cmd.pollBridge(true)
+		const b = await cmd.bridge()
+		expect(b.devices).toEqual([expect.objectContaining({ device: 'cli-mac', kind: 'cli', count: 1 })])
+		for (const space of [{ name: 'PAY-100 Refunds' }, { name: 'Refunds', tabs: [{ title: 'Jira', url: 'https://acme.atlassian.net/browse/PAY-100' }] }]) {
+			const shown = filter(b.entries, { ticket: spaceTicketKey(space)! })
+			expect(shown.map((e) => e.title)).toEqual(['Refund webhook retried twice: no idempotency key #webhooks'])
+		}
 	})
 })

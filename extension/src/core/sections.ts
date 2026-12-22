@@ -32,7 +32,7 @@ export const SECTIONS: Section[] = [
 	{ hash: '#/issues', page: 'Regularisation', title: 'Regularisation', detail: 'Days that will cost you, and the one thing to do about each', keywords: 'issue missing checkout absent short hours fix attendance regularise' },
 	{ hash: '#/connect', page: 'Zoho setup', title: 'Zoho setup', detail: 'Connect to Zoho People, or read your own pages instead', keywords: 'zoho connect api client setup helper record capture session' },
 	{ hash: '#/settings/schedule', page: 'Settings', title: 'Schedule', detail: 'Shift times, workdays, how often you are asked', keywords: 'shift start end hours workdays interval prompt grace minimum' },
-	{ hash: '#/settings/chime', page: 'Settings', title: 'Alarms & nudges', detail: 'Chime, check-in and check-out alarms, break and end-of-day', keywords: 'sound chime ring alarm notification break stand up learned' },
+	{ hash: '#/settings/chime', page: 'Settings', title: 'Alarms & nudges', detail: 'Chime, check-in and check-out alarms, break and end-of-day', keywords: 'sound chime ring alarm notification break stand up learned quiet hours do not disturb limit' },
 	{ hash: '#/settings/backup', page: 'Settings', title: 'Backup to GitHub', detail: 'Write your data to a repository you own, once a day', keywords: 'backup github repository token sync restore private local export' },
 	{ hash: '#/settings/claude', page: 'Settings', title: 'Claude Code & the Brain', detail: 'Install the plugin, link it, test the link; the Jira plugin', keywords: 'claude code plugin link connect test brain skill jira cli wp-brain' },
 	{ hash: '#/settings/prefix', page: 'Settings', title: 'Ticket prefixes', detail: 'PAY, LEAP, SALESPRO — what your keys start with', keywords: 'prefix ticket key jira right click menu detect' },
@@ -51,6 +51,12 @@ export const SECTIONS: Section[] = [
 	{ hash: '#/settings/advanced', page: 'Settings', title: 'Advanced', detail: 'Grace, wrap-up delay, data centre, clearing a day', keywords: 'advanced grace wrapup delay scopes data centre clear restore' },
 	{ hash: '#/settings/support', page: 'Settings', title: 'Sponsor & source', detail: 'Open source, the repository, and sponsoring it', keywords: 'sponsor donate open source licence github issues support bug' },
 ]
+
+/** Pages that only mean something with Zoho People. */
+export const ZOHO_ONLY = ['issues', 'connect']
+
+/** The list without the Zoho pages, for someone who does not use it. */
+export const sectionsFor = (noZoho?: boolean): Section[] => (noZoho ? SECTIONS.filter((s) => !ZOHO_ONLY.some((id) => s.hash.startsWith(`#/${id}`))) : SECTIONS)
 
 /**
  * Sections matching what was typed, best first. A word in the title counts for

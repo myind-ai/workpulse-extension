@@ -8,6 +8,27 @@ export function ticketKey(text: string): string | null {
 	return m ? `${m[1]}-${m[2]}` : null
 }
 
+/**
+ * The ticket key a saved ticket stands for: from its name ("PAY-123 Refunds"), else from the tracker link in it
+ * (a ticket named "Refunds" holding acme.atlassian.net/browse/PAY-123). This is what ties Claude Code's entries,
+ * written by key, to the ticket page. The tracker's URL is preferred over a page title, which may name another ticket.
+ */
+export function spaceTicketKey(space: { name: string; tabs?: { url: string; title?: string }[] }): string | null {
+	const own = ticketKey(space.name)
+	if (own) return own
+	const tabs = space.tabs ?? []
+	for (const t of tabs) {
+		const m = /\/(?:browse|issues?|ticket|tickets|work_?items?|card)\/([A-Za-z][A-Za-z0-9]{1,9}-\d{1,6})\b/.exec(t.url) ?? /[?&](?:selectedIssue|issue)=([A-Za-z][A-Za-z0-9]{1,9}-\d{1,6})\b/.exec(t.url)
+		const k = m && ticketKey(m[1])
+		if (k) return k
+	}
+	for (const t of tabs) {
+		const k = ticketKey(t.title ?? '')
+		if (k) return k
+	}
+	return null
+}
+
 // The service is checked before the path: sentry.io/issues/1 is somewhere you
 // read logs, not a ticket, even though every tracker uses /issues/ too.
 const KINDS: [RegExp, string][] = [

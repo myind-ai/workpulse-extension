@@ -33,9 +33,19 @@ export function validateSettings(s: Settings): Settings {
 		minHours: int(s.minHours, 0, 24, 'Minimum hours'),
 		wrapupDelay: Math.round(int(s.wrapupDelay ?? 30, 0, 240, 'Wrap-up delay')),
 		workDays,
+		...quietHours(s),
+		nudgeCap: Math.round(int(s.nudgeCap ?? 6, 0, 50, 'Extra notifications a day')),
 		email,
 		oauthClientId: s.oauthClientId.trim(),
 		scopes: scopesFor(s.zohoMode),
 		billingStatus: s.billingStatus === 'billable' ? 'billable' : 'non-billable',
 	}
+}
+
+/** Both times or neither: half a range would mean silence that never ends. */
+function quietHours(s: Settings): Pick<Settings, 'quietFrom' | 'quietTo'> {
+	const [quietFrom, quietTo] = [(s.quietFrom ?? '').trim(), (s.quietTo ?? '').trim()]
+	if (!quietFrom && !quietTo) return { quietFrom: '', quietTo: '' }
+	if (!isHHMM(quietFrom) || !isHHMM(quietTo)) throw new Error('Quiet hours need both a start and an end time.')
+	return { quietFrom, quietTo }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { reviewDue, reviewText, shareOf, weekLine, weekSplit } from './week'
+import { fillLine, reviewDue, reviewText, shareOf, weekFill, weekLine, weekSplit } from './week'
 import { parseIst } from './time'
 
 const entry = (date: string, text: string, minutes: number) => ({ date, text, minutes, slotStart: parseIst(`${date}T10:00:00`) })
@@ -74,5 +74,26 @@ describe('the five minutes on Friday', () => {
 		expect(text).toContain('*Week of 2026-10-12*')
 		expect(text).toContain('• PAY-3092 · 9h')
 		expect(text).toContain('*Waiting on somebody*')
+	})
+})
+
+describe('is the week actually full', () => {
+	const day = (date: string, loggedMinutes: number, off = false) => ({ date, loggedMinutes, targetMinutes: off ? 0 : 480, off })
+
+	it('should say which days are short, and by how much', () => {
+		const w = weekFill([day('2026-10-12', 480), day('2026-10-13', 360), day('2026-10-14', 0), day('2026-10-17', 0, true)])
+		expect(w.short.map((d) => [d.date, d.shortMinutes])).toEqual([
+			['2026-10-13', 120],
+			['2026-10-14', 480],
+		])
+		expect(w.logged).toBe(840)
+		expect(w.target).toBe(1440)
+		expect(fillLine(w)).toBe('14h logged of 24h — 2 days short by 10h')
+	})
+
+	it('should never count a day off, or an hour above the target, as owed', () => {
+		const w = weekFill([day('2026-10-12', 600), day('2026-10-17', 0, true)])
+		expect(w.short).toEqual([])
+		expect(fillLine(w)).toBe('10h logged of 8h — every day is full')
 	})
 })

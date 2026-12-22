@@ -35,6 +35,8 @@ export function TasksView() {
 	const [form, setForm] = useState({ title: '', key: '', jobId: '', priority: 'normal' as Priority, remindAt: '' })
 	const [adding, setAdding] = useState(false)
 	const [find, setFind] = useState('')
+	/** The task being blocked, while it asks what it waits for. */
+	const [blocking, setBlocking] = useState<string | null>(null)
 	const { busy, error, run } = useAction()
 	const now = useNow(15_000)
 	if (!data) return <div className="wp-muted">Loading…</div>
@@ -233,6 +235,34 @@ export function TasksView() {
 												{t.remindedAt != null && t.remindedAt >= t.remindAt ? 'reminded' : `reminds ${istTime(t.remindAt)}`}
 											</span>
 										)}
+											{t.blocked && (
+												<div className="wp-small wp-warn-text">
+													Waiting on {t.blockedReason || 'someone'}
+													{t.blockedAt != null && <span className="wp-muted"> since {prettyDate(istDate(t.blockedAt))}</span>}
+												</div>
+											)}
+											{blocking === t.uid && (
+												<form
+													className="wp-row wp-small"
+													style={{ marginTop: 4 }}
+													onSubmit={(e) => {
+														e.preventDefault()
+														const blockedReason = String(new FormData(e.currentTarget).get('why') ?? '')
+														void run(async () => {
+															await call('updateTask', t.uid, { blocked: true, blockedReason })
+															setBlocking(null)
+														})
+													}}
+												>
+													<input className="wp-input wp-sm wp-grow" name="why" maxLength={140} autoFocus placeholder="Waiting on what, or who? (optional)" aria-label="Waiting on what, or who?" />
+													<button className="wp-btn wp-btn-sm wp-btn-primary" disabled={busy}>
+														Block
+													</button>
+													<button type="button" className="wp-btn wp-btn-sm wp-btn-ghost" onClick={() => setBlocking(null)}>
+														Cancel
+													</button>
+												</form>
+											)}
 											<div className="wp-muted wp-small">
 												{fmtMinutes(t.spentMinutes)} tracked{t.jobId ? ` · ${jobName.get(t.jobId) ?? t.jobId}` : ''}
 											</div>
@@ -254,7 +284,7 @@ export function TasksView() {
 													disabled={busy}
 													title={t.blocked ? 'Not waiting on anyone any more' : 'Waiting on someone else — says so in the standup'}
 													aria-pressed={!!t.blocked}
-													onClick={() => run(() => call('updateTask', t.uid, { blocked: !t.blocked }))}
+													onClick={() => (t.blocked ? void run(() => call('updateTask', t.uid, { blocked: false })) : setBlocking(blocking === t.uid ? null : t.uid))}
 												>
 													{t.blocked ? 'Blocked' : 'Block'}
 												</button>

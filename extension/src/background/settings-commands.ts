@@ -20,8 +20,14 @@ export class SettingsCommands extends ReviewCommands {
 	}
 
 	async saveSettings(patch: Partial<Settings>): Promise<Settings> {
-		const merged = validateSettings({ ...(await this.store.settings()), ...patch })
+		const before = await this.store.settings()
+		const merged = validateSettings({ ...before, ...patch })
 		await this.store.saveSettings(merged)
+		const shares = { shareHours: 'hours', shareWhat: 'what I worked on', shareLearnings: 'learnings', pageNotes: 'page notes' } as const
+		if (merged.teamRepo && (Object.keys(shares) as (keyof typeof shares)[]).some((k) => before[k] !== merged[k])) {
+			const on = (Object.keys(shares) as (keyof typeof shares)[]).filter((k) => merged[k]).map((k) => shares[k])
+			await this.audit('share-settings', { detail: on.length ? `now ${on.join(', ')}` : 'now nothing' })
+		}
 		// Touching the shift means it was looked at, which is all the readiness
 		// check wants to know — it is the difference between your hours and ours.
 		if (patch.shiftStart || patch.shiftEnd || patch.workDays) await this.store.setSetupFlags({ shift: true })
@@ -78,6 +84,7 @@ export class SettingsCommands extends ReviewCommands {
 
 	async signOut(): Promise<void> {
 		await this.zoho.signOut()
+		await this.audit('disconnect', { detail: 'Zoho' })
 		this.env.ui.changed()
 	}
 

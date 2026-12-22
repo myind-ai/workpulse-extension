@@ -10,6 +10,7 @@ import { ago } from '@/core/links'
 
 import { fmtMinutes } from '@/core/time'
 import { call } from '@/lib/rpc'
+import { AuditTrail } from '@/ui/AuditTrail'
 import { Busy } from '@/ui/Busy'
 import { ConfirmButton } from '@/ui/Confirm'
 import { Icon } from '@/ui/Icon'
@@ -138,6 +139,7 @@ function TeamHome() {
 						</div>
 					</details>
 
+					<AuditTrail team title="What you shared, and when" />
 					<Invite repo={data.repo} />
 					<Notes />
 				</>
